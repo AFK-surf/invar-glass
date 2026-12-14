@@ -10,11 +10,17 @@ gate() {
   "$compiler" "$@" | tee "$result"
   python3 - "$1" "$result" <<'PY'
 import json
+import re
 import sys
 with open(sys.argv[2]) as stream:
     result = json.load(stream)
 if result.get("ok") is not True:
     sys.exit("Compiler gate failed")
+with open("pion.toml") as manifest:
+    invar_revs = set(re.findall(r'AFK-surf/invar\.git",\s*rev\s*=\s*"([0-9a-f]{40})"', manifest.read()))
+if len(invar_revs) != 1:
+    sys.exit(f"Expected one pinned AFK-surf/invar rev in pion.toml, found {sorted(invar_revs)}")
+invar_rev12 = next(iter(invar_revs))[:12]
 # The pinned Invar facades import their namesakes from pion-packages.
 facade_revisions = {"dmath": "1810d97be2f8", "utf16": "e8fb46d3bda3"}
 for warning in result.get("warnings", []):
@@ -24,7 +30,7 @@ for warning in result.get("warnings", []):
     if package not in facade_revisions:
         sys.exit(f"Unexpected duplicate package {package}")
     expected = [
-        f"git https://github.com/AFK-surf/invar.git@b1e61386506d (subdir packages/{package})",
+        f"git https://github.com/AFK-surf/invar.git@{invar_rev12} (subdir packages/{package})",
         f"git https://github.com/AFK-surf/pion-packages.git@{facade_revisions[package]} (subdir packages/{package})",
     ]
     if sorted(warning.get("sources", [])) != sorted(expected):
