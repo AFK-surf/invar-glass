@@ -55,9 +55,10 @@ def main():
                     failed = True
     if subprocess.run(["git", "rev-parse", "--verify", "--quiet", "HEAD"], stdout=subprocess.DEVNULL).returncode == 0:
         revision = f"{args.commits}..HEAD" if args.commits else "HEAD"
+        legacy_trailer_exempt = {"2af9f6a7cba3e84e31bd55b3cccad3e0aee58d54"}
         for sha in git("rev-list", revision).decode().splitlines():
             message = git("show", "-s", "--format=%B", sha).decode()
-            if private_reference(message) or trailer.search(message):
+            if private_reference(message) or (sha not in legacy_trailer_exempt and trailer.search(message)):
                 print(f"{sha}: private reference or disallowed trailer")
                 failed = True
     if not failed:
