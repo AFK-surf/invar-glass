@@ -1,0 +1,326 @@
+// Ported from Kyant0/AndroidLiquidGlass (Apache-2.0): catalog/components/LiquidToggle.kt.
+
+import "headless"
+import "motion"
+import "signals"
+import "ui"
+import "view"
+
+pub fn liquid_toggle_node(
+  parent : view::View,
+  on : () -> Bool,
+  turn : (Bool) -> Unit,
+  label : () -> String,
+  disabled~ : () -> Bool = fn() { false },
+  width~ : Double = toggle_w,
+  height~ : Double = toggle_h,
+  track_color? : () -> Int64,
+  on_color? : () -> Int64,
+  finger_only_lens~ : Bool = false,
+  controlled~ : Bool = true,
+  drag? : DampedDrag,
+  loc~ : String = "",
+) -> view::View {
+  let pad = toggle_pad
+  let th = dmax(4.0, height - 2.0 * pad)
+  let tw = if width == toggle_w { thumb_w } else { width * thumb_w / toggle_w }
+  let drag_dist = dmax(1.0, width - 2.0 * pad - tw)
+  let hit_w = dmax(width, ctrl_hit_least())
+  let hit_h = dmax(height, ctrl_hit_least())
+  let hit_x = (hit_w - width) / 2.0
+  let hit_y = (hit_h - height) / 2.0
+  let trail_extra = card_trailing_extra_in(parent, height)
+  let was_on = signals::untracked(on)
+  let dd = match drag {
+    Some(d) => d
+    None => DampedDrag::new(if was_on { 1.0 } else { 0.0 }, lo=0.0, hi=1.0, held_scale=thumb_held_scale)
+  }
+  let fraction = fref(if was_on { 1.0 } else { 0.0 })
+  let did_drag = ui::ref_new(false)
+  let pressing_here = ui::ref_new(false)
+  let lens_lifted = ui::ref_new(false)
+  let lifted_before_press = ui::ref_new(false)
+  let holding : signals::Signal[Bool] = signals::signal(false)
+  let from_x = fref(0.0)
+  let from_fraction = fref(if was_on { 1.0 } else { 0.0 })
+  headless::toggle(loc=loc, parent, headless::ToggleKind::Switch, label, on, turn, disabled=disabled, fn(v : view::View, sw : headless::Toggle) -> Unit {
+    dd.attach(v)
+    let no_lens = fn() -> Bool {
+      v.glass_solid() || ui::glass_solid() || ui::reduced_motion() || (finger_only_lens && !(ui::pointing() == ui::Pointing::Finger))
+    }
+    let lift_lens = fn() -> Unit {
+      if !no_lens() && !lens_lifted.v {
+        lens_lifted.v = true
+        holding.set(true)
+        dd.press()
+      }
+    }
+    let lens = fn(n : view::View) -> Double { if no_lens() { 0.0 } else { dd.pressed(n) } }
+    v
+    .width(view::Live::Is(Some(hit_w)))
+    .height(view::Live::Is(Some(hit_h)))
+    .lines_up(view::Live::Is(Some(view::Along::Middle)))
+    .lies_along(view::Live::Is(view::Lies::Middle))
+    .shrink(view::Live::Is(0.0))
+    .alpha(view::Live::By(fn() { if sw.disabled() { 0.5 } else { 1.0 } }))
+    if hit_x > 0.0 || hit_y > 0.0 || trail_extra > 0.0 {
+      let _ = v.margin(view::Live::Is((-hit_x, -hit_y, trail_extra - hit_x, -hit_y)))
+    }
+    v.reacts(at_start=false, on, fn(now : Bool) -> Unit {
+      let target = if now { 1.0 } else { 0.0 }
+      let cur : Double = fraction.v
+      if (target > 0.5) != (cur > 0.5) {
+        fraction.v = target
+        dd.slide_to(target)
+      }
+    })
+    let cancel_to_authority = fn() -> Unit {
+      pressing_here.v = false
+      did_drag.v = false
+      lifted_before_press.v = false
+      let was_lifted = lens_lifted.v
+      lens_lifted.v = false
+      holding.set(false)
+      let orig = if controlled {
+        if signals::untracked(on) { 1.0 } else { 0.0 }
+      } else {
+        from_fraction.v
+      }
+      fraction.v = orig
+      from_fraction.v = orig
+      if no_lens() {
+        dd.drop_lens()
+        dd.slide_to(orig)
+      } else if was_lifted {
+        dd.settle_to(orig, within_frac=0.08, relative_trip=true, press_cutoff=lg_lens_alpha_floor)
+      } else {
+        dd.slide_to(orig)
+      }
+    }
+    let stopped = fn() -> Unit {
+      let prev = signals::untracked(on)
+      let was_lifted = lens_lifted.v
+      let was_drag = did_drag.v
+      let was_already_lifted = lifted_before_press.v
+      let requested = if was_drag { fraction.v >= 0.5 } else { !prev }
+      pressing_here.v = false
+      lens_lifted.v = false
+      did_drag.v = false
+      lifted_before_press.v = false
+      holding.set(false)
+      if requested != prev {
+        turn(requested)
+      }
+      if !v.alive() {
+        return
+      }
+      let after = signals::untracked(on)
+      let settled = if after != prev || controlled { after } else { requested }
+      let target = if settled { 1.0 } else { 0.0 }
+      fraction.v = target
+      if no_lens() {
+        dd.drop_lens()
+        dd.slide_to(target)
+      } else if !was_lifted {
+        dd.slide_to(target)
+      } else {
+        dd.settle_to(target, within_frac=0.08, relative_trip=true, press_cutoff=lg_lens_alpha_floor)
+        if !was_drag && !was_already_lifted && settled != prev && dd.pressing() && !ui::reduced_motion() {
+          let dir = if settled { 1.0 } else { -1.0 }
+          dd.launch_jelly(dir * 240.0)
+        }
+      }
+    }
+    v.gesture(
+      ui::touch_slop(),
+      press=fn(d : view::Drag) -> Unit {
+        if sw.disabled() {
+          return
+        }
+        pressing_here.v = true
+        from_x.v = d.wx
+        from_fraction.v = fraction.v
+        did_drag.v = false
+        lifted_before_press.v = dd.pressing() || dd.pressed_now() > lg_lens_alpha_floor
+        lift_lens()
+      },
+      tap=fn(_d : view::Drag) -> Unit {
+        if !pressing_here.v {
+          return
+        }
+        if sw.disabled() {
+          cancel_to_authority()
+          return
+        }
+        stopped()
+      },
+      hold=(150.0, fn(_d : view::Drag) -> Unit { () }),
+      drag=fn(d : view::Drag) -> Unit {
+        if d.kind == .Off {
+          if pressing_here.v {
+            cancel_to_authority()
+          }
+          return
+        }
+        if sw.disabled() {
+          if pressing_here.v && d.kind == .Up {
+            cancel_to_authority()
+          }
+          return
+        }
+        match d.kind {
+          Down | Moved => {
+            if !pressing_here.v {
+              return
+            }
+            let dx = d.wx - from_x.v
+            let next = clamp(from_fraction.v + dx / drag_dist, 0.0, 1.0)
+            if !did_drag.v && ((next - from_fraction.v).abs() * drag_dist > ui::touch_slop() || dx.abs() >= drag_dist * 0.5) {
+              did_drag.v = true
+            }
+            if !did_drag.v {
+              return
+            }
+            lift_lens()
+            fraction.v = next
+            if no_lens() {
+              dd.slide_to(fraction.v)
+            } else {
+              dd.update_value(fraction.v)
+            }
+          }
+          Up =>
+          if pressing_here.v {
+            let dx = d.wx - from_x.v
+            let next = clamp(from_fraction.v + dx / drag_dist, 0.0, 1.0)
+            if !did_drag.v && dx.abs() >= drag_dist * 0.5 {
+              did_drag.v = true
+            }
+            if did_drag.v {
+              fraction.v = next
+            }
+            stopped()
+          }
+          Off => ()
+        }
+      },
+    )
+    let _ = v.box(fn(visual : view::View) -> Unit {
+      visual
+      .width(view::Live::Is(Some(width)))
+      .height(view::Live::Is(Some(height)))
+      .shrink(view::Live::Is(0.0))
+      .radius(view::Live::Is(height / 2.0))
+      visual.box(fn(track : view::View) -> Unit {
+        let _ = track
+        .over(view::Live::Is(true))
+        .radius(view::Live::Is(height / 2.0))
+        .ground(view::Live::By(fn() {
+          let d = is_dark_in(track)
+          let off_c = match track_color {
+            Some(f) => f()
+            None => if d { 0x787880ADL } else { 0x78788068L }
+          }
+          let on_c = match on_color {
+            Some(f) => f()
+            None => colors_for(d).toggle_on
+          }
+          lerp_color(off_c, on_c, clamp(dd.value(track), 0.0, 1.0))
+        }))
+      })
+      visual.box(fn(thumb : view::View) -> Unit {
+        let thumb_shape = fn(n : view::View, with_velocity : Bool) -> view::GroundShape {
+          let p = clamp(lens(n), 0.0, 1.0)
+          let lp = lg_lift_curve(p)
+          let vel_scale = lm_smoothstep(0.0, 0.25, lp)
+          let v = if no_lens() { 0.0 } else { (dd.velocity(n) / 50.0).abs() * vel_scale }
+          let vel_sx = 1.0 / (1.0 - clamp(v * 0.75, 0.0, 0.2))
+          let vel_sy = 1.0 - clamp(v * 0.25, 0.0, 0.2)
+          let base_w = tw * lerp(1.0, thumb_held_scale, lp) * vel_sx
+          let base_h = th * lerp(1.0, thumb_held_scale, lp) * vel_sy
+          let x = lerp(pad, pad + drag_dist, dd.value(n))
+          let (w, h) = if with_velocity && !ui::reduced_motion() {
+            let (_, speed) = dd.value_w.motion(n)
+            let calm = 1.0 - lp
+            let vc = motion::velocity_capsule(base_w, base_h, speed * drag_dist * calm, 0.0)
+            (base_w + vc.dw, base_h + vc.dh)
+          } else {
+            (base_w, base_h)
+          }
+          let r = h / 2.0
+          view::GroundShape::{
+            dx: x + (tw - w) / 2.0,
+            dy: (height - h) / 2.0,
+            dw: w - tw,
+            dh: h - th,
+            corners: Some((r, r, r, r)),
+          }
+        }
+        thumb
+        .over(view::Live::Is(true))
+        .width(view::Live::Is(Some(tw)))
+        .height(view::Live::Is(Some(th)))
+        .radius(view::Live::Is(th / 2.0))
+        .shadow(view::Live::By(fn() { lg_thumb_lift_shadow(lg_lift_curve(clamp(lens(thumb), 0.0, 1.0))) }))
+        .shadow_outside(view::Live::Is(true))
+        .ground_drawn(view::Live::By(fn() { thumb_shape(thumb, true) }))
+        thumb.box(fn(solid : view::View) -> Unit {
+          let _ = solid
+          .over(view::Live::Is(true))
+          .width(view::Live::Is(Some(tw)))
+          .height(view::Live::Is(Some(th)))
+          .radius(view::Live::Is(th / 2.0))
+          .ground(view::Live::Is(white))
+          .edge(view::Live::By(fn() {
+            if is_dark_in(solid) { (0.5, 0xFFFFFF18L) } else { (0.5, 0x00000014L) }
+          }))
+          .alpha(view::Live::By(fn() { 1.0 - lm_smoothstep(0.15, 0.75, clamp(lens(solid), 0.0, 1.0)) }))
+          .ground_drawn(view::Live::By(fn() { thumb_shape(solid, true) }))
+        })
+        // Lazy-mount the refraction loupe on first press so idle toggles allocate 0 extra nodes and
+        // 0 hidden glass instances; keep mounted after release so settling triggers 0 Flex layouts.
+        let lens_mounted : signals::Signal[Bool] = signals::signal(false)
+        thumb.reacts(fn() { !no_lens() && (holding.get() || dd.pressed(thumb) > lg_lens_alpha_floor) }, fn(active : Bool) -> Unit {
+          if active && !lens_mounted.untracked() {
+            lens_mounted.set(true)
+          }
+        })
+        // Held droplet shadow (iOS 27): its bezel ring's, under the droplet glass mounted next.
+        lg_droplet_ring_node(
+          thumb,
+          toggle_droplet_ring,
+          fn() { lens_mounted.get() },
+          fn(n : view::View) -> Double { lens(n) },
+          fn(n : view::View) -> view::GroundShape { thumb_shape(n, false) },
+          tw,
+          fn() { th },
+          max_w=fn() { tw * thumb_held_scale * 1.25 + 8.0 },
+          max_h=fn() { th * thumb_held_scale + 8.0 },
+        )
+        thumb.show(
+          fn() { lens_mounted.get() },
+          fn(gl : view::View) -> Unit {
+            let _ = gl
+            .over(view::Live::Is(true))
+            .points(view::Live::Is(false))
+            .width(view::Live::Is(Some(tw)))
+            .height(view::Live::Is(Some(th)))
+            .radius(view::Live::Is(th / 2.0))
+            .glass(view::Live::By(fn() {
+              let p = clamp(lens(gl), 0.0, 1.0)
+              if p > lg_lens_alpha_floor {
+                Some(lg_clear_lens_glass(p, bezel=9.0, refraction=9.0, chroma=0.0, zoom_add=0.0, rim_max=1.0, droplet_role=2))
+              } else {
+                None
+              }
+            }))
+            .alpha(view::Live::By(fn() { lm_smoothstep(lg_lens_alpha_floor, 0.65, clamp(lens(gl), 0.0, 1.0)) }))
+            .ground_drawn(view::Live::By(fn() { thumb_shape(gl, false) }))
+          },
+          at_once=true,
+        )
+      })
+      lg_focus_ring(visual, fn() { sw.focus_shown() })
+    })
+  })
+}

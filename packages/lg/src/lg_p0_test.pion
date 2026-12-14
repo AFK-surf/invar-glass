@@ -1,0 +1,3151 @@
+// Unit tests for shared pill scope, popover preemption & rest_glass recovery,
+// capsule decorator priorities, and segmented control unequal-width / glass_track alignment.
+
+import "headless"
+import "paint"
+import "signals"
+import "ui"
+import "view"
+
+fn p0_has_edge(t : ui::Tester, expected_w : Double, expected_color : Int64) -> Bool {
+  let ch = fn(v : Double) -> Int64 { (v * 255.0).round().to_int64() }
+  let insts = t.drawn_instances()
+  let mut i = 0
+  while i < insts.length() {
+    let a = insts[i]
+    if a.length() > 15 && a[5] == 0.0 && (a[6] - expected_w).abs() < 0.05 {
+      let c = (ch(a[12]) << 24) | (ch(a[13]) << 16) | (ch(a[14]) << 8) | ch(a[15])
+      if c == expected_color {
+        return true
+      }
+    }
+    i += 1
+  }
+  false
+}
+
+fn p0_has_shadow_color(t : ui::Tester, expected_color : Int64) -> Bool {
+  let ch = fn(v : Double) -> Int64 { (v * 255.0).round().to_int64() }
+  let insts = t.drawn_instances()
+  let mut i = 0
+  while i < insts.length() {
+    let a = insts[i]
+    if a.length() > 11 && a[5] == 2.0 {
+      let c = (ch(a[8]) << 24) | (ch(a[9]) << 16) | (ch(a[10]) << 8) | ch(a[11])
+      if c == expected_color {
+        return true
+      }
+    }
+    i += 1
+  }
+  false
+}
+
+test "lg_pill_scope_exports_adaptive_default_direction_and_press_by" {
+  ui::set_glass_solid(None)
+  ui::set_reduced_motion(None)
+  set_dark(Some(false))
+  debug_assert(liquid_pill_hover_ink() == 0x0000001CL, "light hover ink")
+  set_dark(Some(true))
+  debug_assert(liquid_pill_hover_ink() == 0xFFFFFF29L, "dark hover ink")
+  set_dark(Some(false))
+
+  let ext_down = signals::signal(false)
+  let show_btn = signals::signal(true)
+  let default_pill_ref : signals::Ref[Option[view::View]] = ui::ref_new(None)
+  let adapt_pill_ref : signals::Ref[Option[view::View]] = ui::ref_new(None)
+  let float_pill_ref : signals::Ref[Option[view::View]] = ui::ref_new(None)
+  let vert_pill_ref : signals::Ref[Option[view::View]] = ui::ref_new(None)
+  let outside_ref : signals::Ref[Option[view::View]] = ui::ref_new(None)
+  let inside_ref : signals::Ref[Option[view::View]] = ui::ref_new(None)
+
+  let t = lg_case(fn(p : view::View) -> Unit {
+    let _ = p.box(fn(r : view::View) -> Unit {
+      r.row(view::Live::Is(true)).gap(view::Live::Is(12.0))
+      let out = r.box(fn(b : view::View) -> Unit {
+        let _ = b.width(view::Live::Is(Some(24.0))).height(view::Live::Is(Some(24.0)))
+      })
+      outside_ref.v = Some(out)
+
+      let g_def = liquid_pill_group_node(r, fn(pg : view::View) -> Unit {
+        pg.show(fn() { show_btn.get() }, fn(holder : view::View) -> Unit {
+          let b = holder.box(fn(btn : view::View) -> Unit {
+            let _ = btn.width(view::Live::Is(Some(32.0))).height(view::Live::Is(Some(32.0)))
+          })
+          inside_ref.v = Some(b)
+          bind_pill_press_by(b, fn() { ext_down.get() })
+        })
+      })
+      default_pill_ref.v = Some(g_def)
+
+      let g_ad = liquid_pill_group_node(
+        r,
+        fn(pg : view::View) -> Unit {
+          let _ = pg.box(fn(b : view::View) -> Unit {
+            let _ = b.width(view::Live::Is(Some(28.0))).height(view::Live::Is(Some(28.0)))
+          })
+        },
+        adaptive=true,
+      )
+      adapt_pill_ref.v = Some(g_ad)
+
+      let g_flt = liquid_pill_group_node(
+        r,
+        fn(pg : view::View) -> Unit {
+          let _ = pg.box(fn(b : view::View) -> Unit {
+            let _ = b.width(view::Live::Is(Some(28.0))).height(view::Live::Is(Some(28.0)))
+          })
+        },
+        floating=true,
+        tint=fn() { 0x0088FF66L },
+      )
+      float_pill_ref.v = Some(g_flt)
+
+      let g_vert = liquid_pill_group_node(
+        r,
+        fn(pg : view::View) -> Unit {
+          pg.box(fn(b : view::View) -> Unit {
+            let _ = b.width(view::Live::Is(Some(30.0))).height(view::Live::Is(Some(30.0)))
+          })
+          let _ = pg.box(fn(b : view::View) -> Unit {
+            let _ = b.width(view::Live::Is(Some(30.0))).height(view::Live::Is(Some(30.0)))
+          })
+        },
+        height=38.0,
+        pad=4.0,
+        pad_y=6.0,
+        gap=4.0,
+        direction=PillDirection::Vertical,
+      )
+      vert_pill_ref.v = Some(g_vert)
+    })
+  })
+  t.run_shown(springs_out)
+
+  let out_v = match outside_ref.v { Some(v) => v; None => { debug_assert(false, "outside view"); t.dispose(); return } }
+  let in_v = match inside_ref.v { Some(v) => v; None => { debug_assert(false, "inside view"); t.dispose(); return } }
+  let g_def = match default_pill_ref.v { Some(v) => v; None => { debug_assert(false, "default pill"); t.dispose(); return } }
+  let g_ad = match adapt_pill_ref.v { Some(v) => v; None => { debug_assert(false, "adaptive pill"); t.dispose(); return } }
+  let g_flt = match float_pill_ref.v { Some(v) => v; None => { debug_assert(false, "floating pill"); t.dispose(); return } }
+  let g_vert = match vert_pill_ref.v { Some(v) => v; None => { debug_assert(false, "vertical pill"); t.dispose(); return } }
+
+  debug_assert(!in_liquid_pill(out_v), "outside node must not be in_liquid_pill")
+  debug_assert(in_liquid_pill(in_v), "child inside pill group must be in_liquid_pill")
+
+  let trig_def = match g_def.lent(liquid_pill_trigger_lent) {
+    Some(s) => s
+    None => { debug_assert(false, "default pill must lend PillTriggerScope"); t.dispose(); return }
+  }
+  let trig_ad = match g_ad.lent(liquid_pill_trigger_lent) {
+    Some(s) => s
+    None => { debug_assert(false, "adaptive pill must lend PillTriggerScope"); t.dispose(); return }
+  }
+  let trig_flt = match g_flt.lent(liquid_pill_trigger_lent) {
+    Some(s) => s
+    None => { debug_assert(false, "floating pill must lend PillTriggerScope"); t.dispose(); return }
+  }
+  let trig_vert = match g_vert.lent(liquid_pill_trigger_lent) {
+    Some(s) => s
+    None => { debug_assert(false, "vertical pill must lend PillTriggerScope"); t.dispose(); return }
+  }
+
+  // Default adaptive=false regression check
+  debug_assert(!(trig_def.rest_glass)().adaptive, "default liquid_pill_group_node must keep adaptive=false")
+  debug_assert((trig_ad.rest_glass)().adaptive, "adaptive=true must enable adaptive glass")
+  debug_assert((trig_flt.rest_glass)().adaptive, "floating=true must use floating glass (adaptive=true)")
+  debug_assert((trig_flt.rest_glass)().tint == 0x0088FF66L, "floating tint must apply to rest_glass")
+  debug_assert(trig_vert.direction == PillDirection::Vertical, "vertical pill direction")
+  let (_, _, vw, vh) = g_vert.placed_window_now()
+  debug_assert((vw - 38.0).abs() < 0.5 && vh >= 72.0, "vertical pill uses height as width and stacks children")
+
+  // bind_pill_press_by drives fx spot + scale and cleans up trig.children on unmount
+  debug_assert(trig_def.children.length() == 1, "bind_pill_press_by registers child in trig.children")
+  ext_down.set(true)
+  t.run_for(120.0)
+  let has_spot = match trig_def.fx.untracked().0 { Some(_) => true; None => false }
+  debug_assert(has_spot, "bind_pill_press_by must set fx spot when down=true")
+  debug_assert(g_def.drawn_scale() > 1.01, "bind_pill_press_by must spring-scale outer pill")
+  ext_down.set(false)
+  t.run_for(springs_out)
+  let cleared_spot = match trig_def.fx.untracked().0 { None => true; Some(_) => false }
+  debug_assert(cleared_spot, "bind_pill_press_by must clear fx spot on release")
+
+  show_btn.set(false)
+  t.run_for(springs_out)
+  debug_assert(trig_def.children.length() == 0, "unmounting child must remove it from trig.children")
+  t.dispose()
+}
+
+test "lg_pill_popover_preemption_and_rest_glass_recovery" {
+  ui::set_glass_solid(None)
+  ui::set_reduced_motion(None)
+  set_dark(Some(false))
+
+  let open_a = signals::signal(false)
+  let open_b = signals::signal(false)
+  let pill_ref : signals::Ref[Option[view::View]] = ui::ref_new(None)
+
+  let t = lg_case(fn(p : view::View) -> Unit {
+    let _ = p.box(fn(host : view::View) -> Unit {
+      host.width(view::Live::Is(Some(480.0))).height(view::Live::Is(Some(320.0)))
+      let g = liquid_pill_group_node(host, fn(pg : view::View) -> Unit {
+        liquid_popover_node(
+          pg,
+          host,
+          fn() { open_a.get() },
+          fn(v : Bool) -> Unit { open_a.set(v) },
+          fn() { "Menu A" },
+          fn(tr : view::View, _d : headless::Disclosure) -> Unit {
+            bind_pill_press(tr)
+            let _ = tr.width(view::Live::Is(Some(34.0))).height(view::Live::Is(Some(34.0)))
+          },
+          fn() { "Panel A" },
+          fn(c : view::View) -> Unit {
+            let _ = c.box(fn(w : view::View) -> Unit {
+              let _ = w.words(view::Live::Is("Body A"), look=words_at(14.0))
+            })
+          },
+          width=180.0,
+        )
+        let _ = liquid_popover_node(
+          pg,
+          host,
+          fn() { open_b.get() },
+          fn(v : Bool) -> Unit { open_b.set(v) },
+          fn() { "Menu B" },
+          fn(tr : view::View, _d : headless::Disclosure) -> Unit {
+            bind_pill_press(tr)
+            let _ = tr.width(view::Live::Is(Some(34.0))).height(view::Live::Is(Some(34.0)))
+          },
+          fn() { "Panel B" },
+          fn(c : view::View) -> Unit {
+            let _ = c.box(fn(w : view::View) -> Unit {
+              let _ = w.words(view::Live::Is("Body B"), look=words_at(14.0))
+            })
+          },
+          width=180.0,
+        )
+      })
+      pill_ref.v = Some(g)
+    })
+  })
+  t.run_shown(springs_out)
+
+  let pill = match pill_ref.v { Some(v) => v; None => { debug_assert(false, "pill captured"); t.dispose(); return } }
+  let trig = match pill.lent(liquid_pill_trigger_lent) {
+    Some(s) => s
+    None => { debug_assert(false, "pill trigger scope"); t.dispose(); return }
+  }
+  let rest_blur = (trig.rest_glass)().blur
+  debug_assert(trig.morph_owner == 0 && trig.fx.untracked().1 == 0, "at rest morph_owner=0 and layer=0")
+
+  // Open Popover A
+  open_a.set(true)
+  t.run_for(120.0)
+  let owner_a = trig.morph_owner
+  let layer_a = trig.fx.untracked().1
+  let has_mg_a = match trig.morph_glass.v { Some(_) => true; None => false }
+  debug_assert(owner_a == 1 && layer_a > 0 && has_mg_a, "opening A must claim morph_owner=1 and install morph_glass")
+
+  // Preempt A by opening Popover B on the same pill before closing A
+  open_b.set(true)
+  t.run_for(60.0)
+  debug_assert(trig.morph_owner == 2, "opening B must preempt A and advance morph_owner=2")
+  open_a.set(false)
+  t.run_for(400.0)
+  let still_owned_by_b = trig.morph_owner == 2 && trig.fx.untracked().1 > 0
+  let has_mg_b = match trig.morph_glass.v { Some(_) => true; None => false }
+  debug_assert(still_owned_by_b && has_mg_b, "closing superseded A must not clear B's morph_glass")
+
+  // Close Popover B -> verify mid-close rest_glass handoff and final restore
+  open_b.set(false)
+  t.run_for(360.0)
+  let mid_close_glass = match trig.morph_glass.v {
+    Some(mg) => mg()
+    None => Some((trig.rest_glass)())
+  }
+  let mid_ok = match mid_close_glass {
+    Some(g) => (g.blur - rest_blur).abs() < 0.01
+    None => false
+  }
+  debug_assert(mid_ok, "after platter handoff during close, trigger must recover rest_glass")
+
+  t.run_for(500.0)
+  let mg_cleared = match trig.morph_glass.v { None => true; Some(_) => false }
+  let ms_cleared = match trig.morph_shadow.v { None => true; Some(_) => false }
+  debug_assert(mg_cleared && ms_cleared && trig.fx.untracked().1 == 0, "close settle must clear morph overrides and reset layer=0")
+  debug_assert((pill.drawn_scale() - 1.0).abs() < 0.002, "pill scale must settle back to 1.0")
+  t.dispose()
+}
+
+test "lg_capsule_decorate_priorities_glass_extra_blur_edge_shadow_trigger" {
+  ui::set_glass_solid(None)
+  ui::set_reduced_motion(None)
+  set_dark(Some(false))
+
+  let is_active = signals::signal(false)
+  let extra = signals::signal(4.5)
+  let cap_ref : signals::Ref[Option[view::View]] = ui::ref_new(None)
+  let custom_edge_color = 0xFF3366FFL
+  let custom_shadow_color = 0x2244AA88L
+
+  let t = lg_case(fn(p : view::View) -> Unit {
+    let _ = p.box(fn(v : view::View) -> Unit {
+      // Pre-existing edge and shadow bindings that must be preserved when with_edge=false / with_shadow=false
+      v
+      .width(view::Live::Is(Some(120.0)))
+      .height(view::Live::Is(Some(44.0)))
+      .edge(view::Live::Is((2.0, custom_edge_color)))
+      .shadow(view::Live::Is((7.0, 3.0, custom_shadow_color)))
+      liquid_capsule_decorate(
+        v,
+        min_height=Some(44.0),
+        radius=Some(22.0),
+        glass=fn(_sp : Option[(Double, Double)]) -> paint::Glass {
+          liquid_bar_pill_glass(sharing=false)
+        },
+        extra_blur=fn() { extra.get() },
+        active=fn() { is_active.get() },
+        with_edge=false,
+        with_shadow=false,
+        trigger=true,
+      )
+      cap_ref.v = Some(v)
+    })
+  })
+  t.run_shown(springs_out)
+
+  let cap = match cap_ref.v { Some(v) => v; None => { debug_assert(false, "capsule captured"); t.dispose(); return } }
+  let trig = match cap.lent(liquid_pill_trigger_lent) {
+    Some(s) => s
+    None => { debug_assert(false, "trigger=true must lend PillTriggerScope"); t.dispose(); return }
+  }
+
+  // 1. active=false hides glass even with custom glass + trigger=true, while preserving existing edge & shadow
+  debug_assert(count_liquid_glass(t) == 0, "active=false must emit 0 liquid glass")
+  debug_assert(p0_has_edge(t, 2.0, custom_edge_color), "with_edge=false must preserve existing edge binding")
+  debug_assert(p0_has_shadow_color(t, custom_shadow_color), "with_shadow=false must preserve existing shadow binding")
+  debug_assert(!trig.has_press_scale, "capsule trigger scope has_press_scale=false")
+
+  // 2. Custom glass + extra_blur applies (base bar_pill blur=1.2 + extra=4.5 == 5.7)
+  let rg = (trig.rest_glass)()
+  debug_assert((rg.blur - 5.7).abs() < 0.01, "custom glass must preserve extra_blur logic")
+
+  // 3. active=true shows glass; trigger morph_glass override works when active=true
+  is_active.set(true)
+  t.frame()
+  debug_assert(count_liquid_glass(t) == 1, "active=true must emit 1 liquid glass")
+
+  trig.morph_glass.v = Some(fn() { None })
+  trig.fx.set((None, 200))
+  t.frame()
+  debug_assert(count_liquid_glass(t) == 0, "trigger morph_glass returning None must hide capsule glass")
+
+  // Clear trigger override via fx update -> glass returns; active=false wins over active trigger override
+  trig.morph_glass.v = Some(fn() { Some((trig.rest_glass)()) })
+  trig.fx.set((None, 201))
+  t.frame()
+  debug_assert(count_liquid_glass(t) == 1, "trigger morph_glass returning rest_glass restores glass")
+  is_active.set(false)
+  t.frame()
+  debug_assert(count_liquid_glass(t) == 0, "active=false must win over trigger morph_glass")
+  // Restoring active=true and resetting fx layer to 0 returns to normal capsule glass
+  trig.morph_glass.v = None
+  trig.fx.set((None, 0))
+  is_active.set(true)
+  t.frame()
+  debug_assert(count_liquid_glass(t) == 1, "clearing trigger override with active=true restores capsule glass")
+  t.dispose()
+}
+
+test "lg_segmented_unequal_widths_gap_drag_keyboard_in_node_and_reduced_motion" {
+  ui::set_glass_solid(None)
+  ui::set_reduced_motion(None)
+  set_dark(Some(false))
+
+  let sel = signals::signal(0)
+  let show_a11y = signals::signal(true)
+  let seg_host_ref : signals::Ref[Option[view::View]] = ui::ref_new(None)
+  let t = lg_case(fn(p : view::View) -> Unit {
+    let host = p.box(fn(box_v : view::View) -> Unit {
+      let _ = liquid_segmented_node(
+        box_v,
+        fn() { ["S", "MediumWide", "End"] },
+        fn() { sel.get() },
+        fn(i : Int) -> Unit { sel.set(i) },
+        pad=4.0,
+        gap=8.0,
+        widths=fn() { [56.0, 112.0, 72.0] },
+        height_by=fn() { 36.0 },
+        text_size=fn() { 13.5 },
+        kind=headless::GroupKind::Radio,
+        said="Density",
+        shown=fn() { show_a11y.get() },
+        in_node=true,
+      )
+    })
+    seg_host_ref.v = Some(host)
+  })
+  t.run_shown(springs_out)
+
+  let seg_host = match seg_host_ref.v { Some(v) => v; None => { debug_assert(false, "host captured"); t.dispose(); return } }
+  let (_, _, hw, hh) = seg_host.placed_window_now()
+  // Expected width = 2*pad(8) + 56 + 112 + 72 + 2*gap(16) = 264, height = 36
+  debug_assert((hw - 264.0).abs() < 1.0 && (hh - 36.0).abs() < 0.5, "in_node segmented must size directly on host (w=264, h=36)")
+
+  let s0 = require_drawn(t, "S", view::Role::Radio)
+  let s1 = require_drawn(t, "MediumWide", view::Role::Radio)
+  let s2 = require_drawn(t, "End", view::Role::Radio)
+  debug_assert((s0.w - 56.0).abs() < 0.5 && (s1.w - 112.0).abs() < 0.5 && (s2.w - 72.0).abs() < 0.5, "unequal item widths must match [56, 112, 72]")
+  debug_assert(((s1.x - (s0.x + s0.w)) - 8.0).abs() < 0.5, "gap between item 0 and 1 must be 8pt")
+  debug_assert(((s2.x - (s1.x + s1.w)) - 8.0).abs() < 0.5, "gap between item 1 and 2 must be 8pt")
+
+  // Tap middle wide item
+  t.tap(s1.x + s1.w * 0.5, s1.y + s1.h * 0.5)
+  t.run_for(springs_out)
+  debug_assert(sel.get() == 1, "tapping unequal-width item 1 must select index 1")
+
+  // Drag continuously across unequal widths & gaps from item 1 to item 2
+  let y_mid = s1.y + s1.h * 0.5
+  t.press_at(s1.x + s1.w * 0.5, y_mid)
+  t.run_for(120.0)
+  t.move_to(s2.x + s2.w * 0.5, y_mid)
+  t.run_for(120.0)
+  t.release(s2.x + s2.w * 0.5, y_mid)
+  t.run_for(springs_out)
+  debug_assert(sel.get() == 2, "dragging across unequal widths + gap to item 2 must select index 2")
+
+  // Keyboard navigation: focus via Tab, then ArrowLeft -> 1, Home -> 0, End -> 2
+  t.key(ui::key_tab)
+  t.run_for(a_frame)
+  t.key(ui::key_code_left)
+  t.run_for(a_frame)
+  debug_assert(sel.get() == 1, "ArrowLeft must move selection to 1")
+  t.key(ui::key_code_home)
+  t.run_for(a_frame)
+  debug_assert(sel.get() == 0, "Home must move selection to 0")
+  t.key(ui::key_code_end)
+  t.run_for(a_frame)
+  debug_assert(sel.get() == 2, "End must move selection to 2")
+
+  // shown=false hides group a11y label
+  show_a11y.set(false)
+  t.frame()
+  let grp_hidden = match t.find("Density") { None => true; Some(_) => false }
+  debug_assert(grp_hidden, "shown=false must hide segmented group a11y")
+  show_a11y.set(true)
+  t.frame()
+
+  // Reduce Motion: drag still updates selection with 0 lens glass (only 1 track glass)
+  ui::set_reduced_motion(Some(true))
+  t.press_at(s2.x + s2.w * 0.5, y_mid)
+  t.run_for(120.0)
+  t.move_to(s0.x + s0.w * 0.5, y_mid)
+  t.run_for(120.0)
+  let rm_glass = count_liquid_glass(t)
+  t.release(s0.x + s0.w * 0.5, y_mid)
+  t.run_for(springs_out)
+  ui::set_reduced_motion(None)
+  debug_assert(rm_glass == 1, "reduced motion drag must not mount refraction lens (track glass only == 1)")
+  debug_assert(sel.get() == 0, "reduced motion drag to item 0 must select index 0")
+  t.dispose()
+}
+
+test "lg_segmented_flat_and_glass_track_priority_matrix" {
+  ui::set_glass_solid(None)
+  ui::set_reduced_motion(None)
+  set_dark(Some(false))
+
+  // 1. All 4 explicit (flat x glass_track) combinations on floating canvas:
+  //    glass_track == Some(b) strictly wins over flat.
+  let combos : Array[(Bool, Bool, Int)] = [
+    (false, true, 1),
+    (true, true, 1),
+    (false, false, 0),
+    (true, false, 0),
+  ]
+  let mut ci = 0
+  while ci < combos.length() {
+    let (fl, gt, expected_glass) = combos[ci]
+    let sel = signals::signal(0)
+    let t = lg_case(fn(p : view::View) -> Unit {
+      let _ = liquid_segmented_node(
+        p,
+        fn() { ["One", "Two"] },
+        fn() { sel.get() },
+        fn(i : Int) -> Unit { sel.set(i) },
+        width=180.0,
+        flat=fl,
+        glass_track=gt,
+      )
+    })
+    t.run_shown(springs_out)
+    let got = count_liquid_glass(t)
+    debug_assert(
+      got == expected_glass,
+      "flat=\{fl} glass_track=\{gt} must emit \{expected_glass} glass instances (got \{got})",
+    )
+    t.dispose()
+    ci += 1
+  }
+
+  // 2. Inside a glass parent (liquid_pill_group_node lends SurfaceContext::Content):
+  //    glass_track=None inherits is_flat=true (1 glass total = outer pill only, zero nested glass);
+  //    glass_track=Some(false) stays flat (1 glass total);
+  //    glass_track=Some(true) overrides to glass track (2 glass total).
+  let sel_a = signals::signal(0)
+  let t_in = lg_case(fn(p : view::View) -> Unit {
+    let _ = liquid_pill_group_node(p, fn(pg : view::View) -> Unit {
+      let _ = liquid_segmented_node(
+        pg,
+        fn() { ["A", "B"] },
+        fn() { sel_a.get() },
+        fn(i : Int) -> Unit { sel_a.set(i) },
+        width=140.0,
+      )
+    }, height=38.0)
+  })
+  t_in.run_shown(springs_out)
+  assert_no_nested_glass(t_in, label="segmented inside pill inherits flat")
+  debug_assert(count_liquid_glass(t_in) == 1, "segmented inside glass pill with default glass_track must emit 0 own glass (total 1)")
+  t_in.dispose()
+
+  let sel_b = signals::signal(0)
+  let t_force = lg_case(fn(p : view::View) -> Unit {
+    let _ = liquid_pill_group_node(p, fn(pg : view::View) -> Unit {
+      let _ = liquid_segmented_node(
+        pg,
+        fn() { ["A", "B"] },
+        fn() { sel_b.get() },
+        fn(i : Int) -> Unit { sel_b.set(i) },
+        width=140.0,
+        glass_track=true,
+      )
+    }, height=38.0)
+  })
+  t_force.run_shown(springs_out)
+  debug_assert(count_liquid_glass(t_force) == 2, "glass_track=true inside pill must force glass track (total 2)")
+  t_force.dispose()
+}
+
+fn p0_drawn_alpha(t : ui::Tester, v : view::View) -> Double {
+  let id = v.id()
+  for d in t.drawn() {
+    if d.id == id {
+      return d.alpha
+    }
+  }
+  0.0
+}
+
+fn p0_seg_thumb_rect(t : ui::Tester) -> (Double, Double, Double, Double) {
+  for d in t.drawn() {
+    if d.ground == ctrl_seg_thumb_idle(is_dark()) && d.w == 0.0 && d.h > 20.0 && (d.radius - d.h / 2.0).abs() < 0.5 {
+      match ui::view_tree() {
+        Some(tree) => {
+          let shape = tree.ground_drawn_of(d.id)
+          if shape.dw > 20.0 {
+            return (d.x + shape.dx, d.y + shape.dy, d.w + shape.dw, d.h + shape.dh)
+          }
+        }
+        None => ()
+      }
+    }
+  }
+  debug_assert(false, "p0_seg_thumb_rect: resting segmented pill not found in draw list")
+  (-1000.0, -1000.0, 0.0, 0.0)
+}
+
+test "lg_pill_morph_overlay_preserves_caller_live_bindings_and_capsule_scale" {
+  ui::set_glass_solid(None)
+  ui::set_reduced_motion(None)
+  set_dark(Some(false))
+
+  // 1. Pill child Live::By alpha remains intact and reactive after popover open/close
+  let open_a = signals::signal(false)
+  let opacity = signals::signal(0.65)
+  let opener_ref : signals::Ref[Option[view::View]] = ui::ref_new(None)
+  let t = lg_case(fn(host : view::View) -> Unit {
+    let _ = liquid_pill_group_node(host, fn(pg : view::View) -> Unit {
+      let tr = liquid_popover_node(
+        pg,
+        host,
+        fn() { open_a.get() },
+        fn(v : Bool) -> Unit { open_a.set(v) },
+        fn() { "Opener" },
+        fn(btn : view::View, _d : headless::Disclosure) -> Unit {
+          btn
+          .width(view::Live::Is(Some(34.0)))
+          .height(view::Live::Is(Some(34.0)))
+          .alpha(view::Live::By(fn() { opacity.get() }))
+          bind_pill_press(btn)
+        },
+        fn() { "Opener Panel" },
+        fn(c : view::View) -> Unit {
+          let _ = c.box(fn(w : view::View) -> Unit {
+            let _ = w.height(view::Live::Is(Some(80.0))).words(view::Live::Is("Body"))
+          })
+        },
+        width=160.0,
+      )
+      opener_ref.v = Some(tr)
+    })
+  })
+  t.run_for(300.0)
+  let op = match opener_ref.v { Some(v) => v; None => { debug_assert(false, "opener"); t.dispose(); return } }
+  debug_assert((p0_drawn_alpha(t, op) - 0.65).abs() < 0.001, "initial Live::By alpha")
+  open_a.set(true)
+  t.run_for(450.0)
+  open_a.set(false)
+  t.run_for(1100.0)
+  opacity.set(0.35)
+  t.frame()
+  let after_alpha = p0_drawn_alpha(t, op)
+  t.dispose()
+  debug_assert((after_alpha - 0.35).abs() < 0.001, "caller Live::By alpha must stay reactive after close, got \{after_alpha}")
+
+  // 2. Capsule trigger=true preserves caller scale binding after popover open/close
+  let open_c = signals::signal(false)
+  let cap_ref : signals::Ref[Option[view::View]] = ui::ref_new(None)
+  let t2 = lg_case(fn(host : view::View) -> Unit {
+    let _ = liquid_popover_node(
+      host,
+      host,
+      fn() { open_c.get() },
+      fn(v : Bool) -> Unit { open_c.set(v) },
+      fn() { "Cap" },
+      fn(tr : view::View, _d : headless::Disclosure) -> Unit {
+        tr.width(view::Live::Is(Some(90.0))).scale(view::Live::Is(0.9), about=view::Pivot::At(0.5, 0.5))
+        liquid_capsule_decorate(tr, min_height=Some(36.0), radius=Some(18.0), trigger=true)
+        cap_ref.v = Some(tr)
+      },
+      fn() { "Cap Panel" },
+      fn(c : view::View) -> Unit {
+        let _ = c.box(fn(w : view::View) -> Unit {
+          let _ = w.height(view::Live::Is(Some(80.0))).words(view::Live::Is("Cap body"))
+        })
+      },
+      width=180.0,
+    )
+  })
+  t2.run_shown(springs_out)
+  let cap = match cap_ref.v { Some(v) => v; None => { debug_assert(false, "cap"); t2.dispose(); return } }
+  let s0 = cap.drawn_scale()
+  open_c.set(true)
+  t2.run_for(800.0)
+  open_c.set(false)
+  t2.run_for(1500.0)
+  let s1 = cap.drawn_scale()
+  t2.dispose()
+  debug_assert((s1 - s0).abs() < 0.002, "caller scale on capsule trigger must survive open/close: \{s0} -> \{s1}")
+}
+
+test "lg_capsule_settled_preemption_monotonic_layer_actual_glass_and_opener_restore" {
+  ui::set_glass_solid(None)
+  ui::set_reduced_motion(None)
+  set_dark(Some(false))
+
+  let open_a = signals::signal(false)
+  let open_b = signals::signal(false)
+  let ops : Array[view::View] = []
+  let caps : Array[view::View] = []
+  let t = lg_case(fn(host : view::View) -> Unit {
+    let cap = liquid_capsule_node(
+      host,
+      fn(p : view::View) -> Unit {
+        p.row(view::Live::Is(true)).height(view::Live::Is(Some(40.0)))
+        ops.push(
+          liquid_popover_node(
+            p,
+            host,
+            fn() { open_a.get() },
+            fn(v : Bool) -> Unit { open_a.set(v) },
+            fn() { "A" },
+            fn(tr : view::View, _d : headless::Disclosure) -> Unit {
+              let _ = tr.width(view::Live::Is(Some(34.0))).height(view::Live::Is(Some(34.0)))
+            },
+            fn() { "PanelA" },
+            fn(c : view::View) -> Unit {
+              let _ = c.box(fn(w : view::View) -> Unit {
+                let _ = w.height(view::Live::Is(Some(92.0))).words(view::Live::Is("BodyA"))
+              })
+            },
+            placement=headless::Placement::BelowStart,
+            width=160.0,
+          ),
+        )
+        ops.push(
+          liquid_popover_node(
+            p,
+            host,
+            fn() { open_b.get() },
+            fn(v : Bool) -> Unit { open_b.set(v) },
+            fn() { "B" },
+            fn(tr : view::View, _d : headless::Disclosure) -> Unit {
+              let _ = tr.width(view::Live::Is(Some(34.0))).height(view::Live::Is(Some(34.0)))
+            },
+            fn() { "PanelB" },
+            fn(c : view::View) -> Unit {
+              let _ = c.box(fn(w : view::View) -> Unit {
+                let _ = w.height(view::Live::Is(Some(92.0))).words(view::Live::Is("BodyB"))
+              })
+            },
+            placement=headless::Placement::BelowEnd,
+            width=160.0,
+          ),
+        )
+      },
+      trigger=true,
+      min_height=Some(40.0),
+      glass=fn(_sp) { liquid_bar_pill_glass() },
+      extra_blur=fn() { 7.0 },
+    )
+    caps.push(cap)
+  })
+  t.run_for(400.0)
+  let trig = match caps[0].lent(liquid_pill_trigger_lent) {
+    Some(s) => s
+    None => { debug_assert(false, "capsule trigger scope"); t.dispose(); return }
+  }
+  // Open A past full settle (>450ms)
+  open_a.set(true)
+  t.run_for(650.0)
+  let layer_a = trig.fx.untracked().1
+  debug_assert(trig.morph_owner == 1 && layer_a > 0, "A settled with owner=1 and layer > 0")
+
+  // Preempt A with B -> monotonic layer changes, B's first frame hits morph_glass on drawn capsule, and A's opener restores immediately
+  open_b.set(true)
+  t.frame(ms=2.0)
+  let layer_b = trig.fx.untracked().1
+  let tree = match ui::view_tree() { Some(vt) => vt; None => { debug_assert(false, "tree"); t.dispose(); return } }
+  let drawn_b0 = match tree.drawn_of(caps[0].id()) { Some(d) => d.glass.is_some(); None => false }
+  let alpha_a_after_preempt = p0_drawn_alpha(t, ops[0])
+  debug_assert(trig.morph_owner == 2 && layer_b != layer_a && layer_b > 0, "B must allocate fresh monotonic pill_layer")
+  debug_assert(drawn_b0, "B first frame must bind active morph_glass on drawn capsule")
+  debug_assert(alpha_a_after_preempt > 0.99, "preempted opener A must immediately recover alpha > 0.99, got \{alpha_a_after_preempt}")
+
+  // Close A then close B -> actual drawn glass recovers rest_glass (blur == 8.2 = 1.2 + 7.0) and both openers are visible
+  open_a.set(false)
+  t.run_for(500.0)
+  open_b.set(false)
+  t.run_for(375.0)
+  let mid_close_glass = match tree.drawn_of(caps[0].id()) { Some(d) => d.glass; None => None }
+  let mid_blur_ok = match mid_close_glass { Some(g) => (g.blur - 8.2).abs() < 0.01; None => false }
+  debug_assert(mid_blur_ok, "during B close tail, actual drawn capsule must recover rest_glass blur=8.2")
+  t.run_for(900.0)
+  let final_glass = match tree.drawn_of(caps[0].id()) { Some(d) => d.glass; None => None }
+  let final_blur_ok = match final_glass { Some(g) => (g.blur - 8.2).abs() < 0.01; None => false }
+  let aa = p0_drawn_alpha(t, ops[0])
+  let ba = p0_drawn_alpha(t, ops[1])
+  debug_assert(final_blur_ok && trig.fx.untracked().1 == 0 && aa > 0.99 && ba > 0.99, "settled capsule must restore rest_glass and both openers")
+  t.dispose()
+}
+
+test "lg_segmented_dynamic_grow_shrink_and_short_widths" {
+  ui::set_glass_solid(None)
+  ui::set_reduced_motion(None)
+  set_dark(Some(false))
+
+  // 1. Dynamic grow 2 -> 3 items: drag to appended 3rd item selects index 2
+  let grown = signals::signal(false)
+  let sel = signals::signal(0)
+  let t = lg_case(fn(p : view::View) -> Unit {
+    let _ = liquid_segmented_node(
+      p,
+      fn() { if grown.get() { ["A", "B", "C"] } else { ["A", "B"] } },
+      fn() { sel.get() },
+      fn(i : Int) -> Unit { sel.set(i) },
+      widths=fn() { if grown.get() { [46.0, 68.0, 80.0] } else { [46.0, 68.0] } },
+      pad=6.0,
+      gap=9.0,
+      height_by=fn() { if grown.get() { 42.0 } else { 32.0 } },
+    )
+  })
+  t.run_for(500.0)
+  grown.set(true)
+  t.run_for(500.0)
+  let a = require_drawn(t, "A", view::Role::Tab)
+  let c = require_drawn(t, "C", view::Role::Tab)
+  let y = c.y + c.h / 2.0
+  t.press_at(a.x + a.w / 2.0, y)
+  t.move_to(c.x + c.w / 2.0, y)
+  t.run_for(140.0)
+  t.release(c.x + c.w / 2.0, y)
+  t.run_for(600.0)
+  let (tx, _, _, _) = p0_seg_thumb_rect(t)
+  t.dispose()
+  debug_assert(sel.get() == 2 && (tx - c.x).abs() < 1.0, "drag to appended C must select 2 and align thumb")
+
+  // 2. Dynamic shrink 4 -> 2 while selected at 3: thumb never extends past last tab
+  let shrunk = signals::signal(false)
+  let t2 = lg_case(fn(p : view::View) -> Unit {
+    let _ = liquid_segmented_node(
+      p,
+      fn() { if shrunk.get() { ["A", "B"] } else { ["A", "B", "C", "D"] } },
+      fn() { 3 },
+      fn(_i : Int) -> Unit { () },
+      widths=fn() { if shrunk.get() { [40.0, 72.0] } else { [40.0, 72.0, 80.0, 90.0] } },
+      pad=4.0,
+      gap=7.0,
+    )
+  })
+  t2.run_for(500.0)
+  shrunk.set(true)
+  t2.run_for(500.0)
+  let b2 = require_drawn(t2, "B", view::Role::Tab)
+  let (sx, _, sw, _) = p0_seg_thumb_rect(t2)
+  t2.dispose()
+  debug_assert(sx + sw <= b2.x + b2.w + 1.0, "shrunk segmented thumb must stay within last tab bounds")
+
+  // 3. Short widths fallback: missing items receive positive clickable width
+  let t3 = lg_case(fn(p : view::View) -> Unit {
+    let _ = liquid_segmented_node(
+      p,
+      fn() { ["S", "Medium", "End", "Extra"] },
+      fn() { 0 },
+      fn(_i : Int) -> Unit { () },
+      width=300.0,
+      widths=fn() { [56.0, 80.0] },
+      pad=4.0,
+      gap=8.0,
+    )
+  })
+  t3.run_shown(springs_out)
+  let ex = require_drawn(t3, "Extra", view::Role::Tab)
+  t3.dispose()
+  debug_assert(ex.w > 1.0, "missing width item must get positive width, got \{ex.w}")
+}
+
+test "lg_popover_solid_no_resurrect_mid_reduced_motion_vertical_origin_hover_ink_and_nested_group" {
+  ui::set_glass_solid(None)
+  ui::set_reduced_motion(None)
+  set_dark(Some(false))
+
+  // 1. liquid_pill_hover_ink distinguishes solid vs translucent
+  debug_assert(liquid_pill_hover_ink(solid=false) != liquid_pill_hover_ink(solid=true), "light hover ink must distinguish solid")
+  set_dark(Some(true))
+  debug_assert(liquid_pill_hover_ink(solid=false) != liquid_pill_hover_ink(solid=true), "dark hover ink must distinguish solid")
+  set_dark(Some(false))
+
+  // 2. Solid mode after preemption keeps superseded panel A hidden
+  let open_a = signals::signal(false)
+  let open_b = signals::signal(false)
+  let t = lg_case(fn(host : view::View) -> Unit {
+    let _ = liquid_pill_group_node(host, fn(pg : view::View) -> Unit {
+      liquid_popover_node(
+        pg, host, fn() { open_a.get() }, fn(v) { open_a.set(v) }, fn() { "A" },
+        fn(tr, _d) { tr.width(view::Live::Is(Some(34.0))).height(view::Live::Is(Some(34.0))); bind_pill_press(tr) },
+        fn() { "PanelA" },
+        fn(c) { let _ = c.box(fn(w) { let _ = w.height(view::Live::Is(Some(80.0))).words(view::Live::Is("A")) }) },
+        placement=headless::Placement::BelowStart, width=150.0,
+      )
+      let _ = liquid_popover_node(
+        pg, host, fn() { open_b.get() }, fn(v) { open_b.set(v) }, fn() { "B" },
+        fn(tr, _d) { tr.width(view::Live::Is(Some(34.0))).height(view::Live::Is(Some(34.0))); bind_pill_press(tr) },
+        fn() { "PanelB" },
+        fn(c) { let _ = c.box(fn(w) { let _ = w.height(view::Live::Is(Some(80.0))).words(view::Live::Is("B")) }) },
+        placement=headless::Placement::BelowEnd, width=150.0,
+      )
+    })
+  })
+  t.run_for(300.0)
+  open_a.set(true)
+  t.run_for(650.0)
+  let da = require_drawn(t, "PanelA", view::Role::Dialog)
+  open_b.set(true)
+  t.run_for(650.0)
+  let tree = match ui::view_tree() { Some(vt) => vt; None => { debug_assert(false, "tree"); t.dispose(); return } }
+  ui::set_glass_solid(Some(true))
+  t.frame()
+  let solid_alpha = match tree.drawn_of(da.id) { Some(d) => d.alpha; None => 0.0 }
+  let solid_has_glass = match tree.drawn_of(da.id) { Some(d) => d.glass.is_some(); None => false }
+  ui::set_glass_solid(None)
+  t.dispose()
+  debug_assert(solid_alpha < 0.01 && !solid_has_glass, "superseded panel A must stay hidden in solid mode")
+
+  // 3. Toggling reduced_motion mid-open immediately settles ground_drawn to laid-out bounds
+  let open_rm = signals::signal(false)
+  let t2 = lg_case(fn(host : view::View) -> Unit {
+    let _ = liquid_pill_group_node(host, fn(pg : view::View) -> Unit {
+      let _ = liquid_popover_node(
+        pg, host, fn() { open_rm.get() }, fn(v) { open_rm.set(v) }, fn() { "RM" },
+        fn(tr, _d) { tr.width(view::Live::Is(Some(34.0))).height(view::Live::Is(Some(34.0))); bind_pill_press(tr) },
+        fn() { "PanelRM" },
+        fn(c) { let _ = c.box(fn(w) { let _ = w.height(view::Live::Is(Some(80.0))).words(view::Live::Is("RM")) }) },
+        width=150.0,
+      )
+    })
+  })
+  t2.run_for(300.0)
+  open_rm.set(true)
+  t2.run_for(24.0)
+  ui::set_reduced_motion(Some(true))
+  t2.frame(ms=2.0)
+  let drm = require_drawn(t2, "PanelRM", view::Role::Dialog)
+  let tree2 = match ui::view_tree() { Some(vt) => vt; None => { debug_assert(false, "tree2"); ui::set_reduced_motion(None); t2.dispose(); return } }
+  let mid_sh = tree2.ground_drawn_of(drm.id)
+  ui::set_reduced_motion(None)
+  t2.dispose()
+  debug_assert(mid_sh.dw.abs() < 0.01 && mid_sh.dh.abs() < 0.01, "mid-open reduced_motion must settle ground_drawn immediately")
+
+  // 4. Vertical pill bottom button morph originates from bottom button Y center
+  let open_v = signals::signal(false)
+  let vtr_ref : signals::Ref[Option[view::View]] = ui::ref_new(None)
+  let t3 = lg_case(fn(host : view::View) -> Unit {
+    let _ = liquid_pill_group_node(
+      host,
+      fn(pg : view::View) -> Unit {
+        let mut i = 0
+        while i < 3 {
+          pg.box(fn(b : view::View) -> Unit {
+            let _ = b.width(view::Live::Is(Some(34.0))).height(view::Live::Is(Some(34.0)))
+          })
+          i += 1
+        }
+        vtr_ref.v = Some(
+          liquid_popover_node(
+            pg, host, fn() { open_v.get() }, fn(v) { open_v.set(v) }, fn() { "Bot" },
+            fn(tr, _d) { tr.width(view::Live::Is(Some(34.0))).height(view::Live::Is(Some(34.0))); bind_pill_press(tr) },
+            fn() { "PanelV" },
+            fn(c) { let _ = c.box(fn(w) { let _ = w.height(view::Live::Is(Some(92.0))).words(view::Live::Is("V")) }) },
+            placement=headless::Placement::RightEnd, width=156.0,
+          ),
+        )
+      },
+      height=40.0,
+      pad=3.0,
+      pad_y=4.0,
+      gap=4.0,
+      direction=PillDirection::Vertical,
+    )
+  })
+  t3.run_for(400.0)
+  let vtr = match vtr_ref.v { Some(v) => v; None => { debug_assert(false, "vtr"); t3.dispose(); return } }
+  let (_, vy, _, vh) = vtr.placed_window_now()
+  open_v.set(true)
+  t3.frame(ms=8.0)
+  let dv = require_drawn(t3, "PanelV", view::Role::Dialog)
+  let tree3 = match ui::view_tree() { Some(vt) => vt; None => { debug_assert(false, "tree3"); t3.dispose(); return } }
+  let shv = tree3.ground_drawn_of(dv.id)
+  let cy = dv.y + shv.dy + (dv.h + shv.dh) / 2.0
+  t3.dispose()
+  debug_assert((cy - (vy + vh / 2.0)).abs() < 18.0, "vertical pill bottom button morph must originate near button Y center: trigger=\{vy + vh / 2.0}, shell=\{cy}")
+
+  // 5. Nested liquid_button_group_node inside liquid_pill_group_node does not pollute outer trig.children
+  let outer_ref : signals::Ref[Option[view::View]] = ui::ref_new(None)
+  let t4 = lg_case(fn(host : view::View) -> Unit {
+    let g = liquid_pill_group_node(host, fn(pg : view::View) -> Unit {
+      let _ = liquid_button_group_node(pg, fn() {
+        [
+          LiquidGroupAction::new(label=fn() { "Inner1" }, icon=fn(v, ink) { kit_sample_icon(v, 16.0, ink) }, press=fn() -> Unit { () }),
+          LiquidGroupAction::new(label=fn() { "Inner2" }, icon=fn(v, ink) { kit_sample_icon(v, 16.0, ink) }, press=fn() -> Unit { () }),
+        ]
+      })
+    }, height=36.0)
+    outer_ref.v = Some(g)
+  })
+  t4.run_shown(springs_out)
+  let outer = match outer_ref.v { Some(v) => v; None => { debug_assert(false, "outer"); t4.dispose(); return } }
+  let outer_trig = match outer.lent(liquid_pill_trigger_lent) { Some(s) => s; None => { debug_assert(false, "outer trig"); t4.dispose(); return } }
+  debug_assert(outer_trig.children.length() == 0, "nested button group must not register children into outer pill trigger scope")
+  t4.dispose()
+}
+
+test "lg_trigger_face_preserves_caller_live_alpha_and_morph_overlay_slots_compose" {
+  ui::set_glass_solid(None)
+  ui::set_reduced_motion(None)
+  set_dark(Some(false))
+
+  // 1. Pill button with Live::By alpha (0.65) + popover with trigger_face:
+  //    at rest alpha == 0.65, bridging hides trigger in fallback (or morphs in pill), and after close signal 0.35 -> 0.35.
+  let open_tf = signals::signal(false)
+  let opacity = signals::signal(0.65)
+  let tr_ref : signals::Ref[Option[view::View]] = ui::ref_new(None)
+  let t = lg_case(fn(host : view::View) -> Unit {
+    let _ = liquid_pill_group_node(host, fn(pg : view::View) -> Unit {
+      let tr = liquid_popover_node(
+        pg,
+        host,
+        fn() { open_tf.get() },
+        fn(v : Bool) -> Unit { open_tf.set(v) },
+        fn() { "FaceBtn" },
+        fn(btn : view::View, _d : headless::Disclosure) -> Unit {
+          btn
+          .width(view::Live::Is(Some(34.0)))
+          .height(view::Live::Is(Some(34.0)))
+          .alpha(view::Live::By(fn() { opacity.get() }))
+          bind_pill_press(btn)
+        },
+        fn() { "FacePanel" },
+        fn(c : view::View) -> Unit {
+          let _ = c.box(fn(w : view::View) -> Unit {
+            let _ = w.height(view::Live::Is(Some(80.0))).words(view::Live::Is("Face body"))
+          })
+        },
+        trigger_face=fn(f : view::View) -> Unit {
+          let _ = f.box(fn(w : view::View) -> Unit { let _ = w.words(view::Live::Is("F")) })
+        },
+        width=160.0,
+      )
+      tr_ref.v = Some(tr)
+    })
+  })
+  t.run_for(300.0)
+  let tr = match tr_ref.v { Some(v) => v; None => { debug_assert(false, "tr"); t.dispose(); return } }
+  let a_rest = p0_drawn_alpha(t, tr)
+  debug_assert((a_rest - 0.65).abs() < 0.001, "trigger_face must preserve initial Live::By alpha 0.65, got \{a_rest}")
+  open_tf.set(true)
+  t.run_for(450.0)
+  open_tf.set(false)
+  t.run_for(1100.0)
+  opacity.set(0.35)
+  t.frame()
+  let a_after = p0_drawn_alpha(t, tr)
+  t.dispose()
+  debug_assert((a_after - 0.35).abs() < 0.001, "trigger_face must keep Live::By alpha reactive (0.35) after close, got \{a_after}")
+
+  // Also verify non-pill trigger_face bridging hides trigger to 0.0 and restores Live::By alpha afterward
+  let open_np = signals::signal(false)
+  let op_np = signals::signal(0.65)
+  let np_ref : signals::Ref[Option[view::View]] = ui::ref_new(None)
+  let t_np = lg_case(fn(host : view::View) -> Unit {
+    let tr = liquid_popover_node(
+      host,
+      host,
+      fn() { open_np.get() },
+      fn(v : Bool) -> Unit { open_np.set(v) },
+      fn() { "NonPill" },
+      fn(btn : view::View, _d : headless::Disclosure) -> Unit {
+        let _ = btn
+        .width(view::Live::Is(Some(44.0)))
+        .height(view::Live::Is(Some(36.0)))
+        .alpha(view::Live::By(fn() { op_np.get() }))
+      },
+      fn() { "NPPanel" },
+      fn(c : view::View) -> Unit {
+        let _ = c.box(fn(w : view::View) -> Unit {
+          let _ = w.height(view::Live::Is(Some(80.0))).words(view::Live::Is("NP"))
+        })
+      },
+      trigger_face=fn(f : view::View) -> Unit {
+        let _ = f.box(fn(w : view::View) -> Unit { let _ = w.words(view::Live::Is("NP")) })
+      },
+      width=160.0,
+    )
+    np_ref.v = Some(tr)
+  })
+  t_np.run_for(300.0)
+  let np = match np_ref.v { Some(v) => v; None => { debug_assert(false, "np"); t_np.dispose(); return } }
+  debug_assert((p0_drawn_alpha(t_np, np) - 0.65).abs() < 0.001, "non-pill trigger_face rest alpha 0.65")
+  open_np.set(true)
+  t_np.frame(ms=16.0)
+  let a_bridge = p0_drawn_alpha(t_np, np)
+  debug_assert(a_bridge < 0.01, "non-pill trigger_face bridging must hide trigger (got \{a_bridge})")
+  open_np.set(false)
+  t_np.run_for(800.0)
+  op_np.set(0.35)
+  t_np.frame()
+  let a_np_after = p0_drawn_alpha(t_np, np)
+  t_np.dispose()
+  debug_assert((a_np_after - 0.35).abs() < 0.001, "non-pill trigger_face must keep Live::By alpha reactive (0.35), got \{a_np_after}")
+
+  // 2. Composable morph_overlay slots on same View: A (0.6) + B (0.4) -> 0.24; release A -> 0.4; release B -> 1.0
+  let node_ref : signals::Ref[Option[view::View]] = ui::ref_new(None)
+  let t2 = lg_case(fn(host : view::View) -> Unit {
+    let b = host.box(fn(v : view::View) -> Unit {
+      let _ = v.width(view::Live::Is(Some(40.0))).height(view::Live::Is(Some(40.0))).ground(view::Live::Is(0x3366FFFFL))
+    })
+    node_ref.v = Some(b)
+  })
+  t2.run_for(100.0)
+  let node = match node_ref.v { Some(v) => v; None => { debug_assert(false, "node"); t2.dispose(); return } }
+  debug_assert((p0_drawn_alpha(t2, node) - 1.0).abs() < 0.001, "base alpha 1.0")
+  let stop_a = node.morph_overlay(alpha=view::Live::Is(0.6))
+  t2.frame()
+  debug_assert((p0_drawn_alpha(t2, node) - 0.6).abs() < 0.001, "overlay A alpha 0.6")
+  let stop_b = node.morph_overlay(alpha=view::Live::Is(0.4))
+  t2.frame()
+  let a_both = p0_drawn_alpha(t2, node)
+  debug_assert((a_both - 0.24).abs() < 0.001, "overlay A*B must compose to 0.24, got \{a_both}")
+  stop_a()
+  t2.frame()
+  let a_only_b = p0_drawn_alpha(t2, node)
+  debug_assert((a_only_b - 0.4).abs() < 0.001, "cleaning up A must keep B active at 0.4, got \{a_only_b}")
+  stop_b()
+  t2.frame()
+  let a_restored = p0_drawn_alpha(t2, node)
+  t2.dispose()
+  debug_assert((a_restored - 1.0).abs() < 0.001, "cleaning up B must restore base alpha 1.0, got \{a_restored}")
+}
+
+test "lg_popover_live_anchor_tracks_trigger_rename_and_reflow_on_close" {
+  ui::set_glass_solid(None)
+  ui::set_reduced_motion(None)
+  set_dark(Some(false))
+
+  let check = fn(cond : Bool, msg : String) -> Unit {
+    if !cond {
+      panic("lg_popover_live_anchor: " + msg)
+    }
+  }
+
+  // Case A: Long -> short rename inside a right-aligned header shifts BOTH trigger width and X center.
+  // Closing morph must target the NEW trigger geometry (no stale center bounce, no negative ground_drawn width).
+  let open_a = signals::signal(false)
+  let title_a = signals::signal("Very Long Workspace Title")
+  let pill_ref_a : signals::Ref[Option[view::View]] = ui::ref_new(None)
+  let ta = lg_case(fn(host : view::View) -> Unit {
+    let _ = host.box(fn(hdr : view::View) -> Unit {
+      hdr.row(view::Live::Is(true)).width(view::Live::Is(Some(420.0))).lies_along(view::Live::Is(view::Lies::End)).padding(view::Live::Is((16.0, 16.0, 16.0, 0.0)))
+      let tr = liquid_popover_button_node(
+        hdr,
+        host,
+        fn() { open_a.get() },
+        fn(v : Bool) -> Unit { open_a.set(v) },
+        fn() { title_a.get() },
+        fn(c : view::View) -> Unit {
+          let _ = c.box(fn(w : view::View) -> Unit {
+            let _ = w.height(view::Live::Is(Some(120.0))).words(view::Live::Is("Workspace options"))
+          })
+        },
+        content_label=fn() { "WsMenuA" },
+        placement=headless::Placement::BelowEnd,
+        width=200.0,
+      )
+      pill_ref_a.v = Some(tr)
+    })
+  })
+  ta.run_for(300.0)
+  let tr_a = match pill_ref_a.v { Some(v) => v; None => { check(false, "tr_a missing"); ta.dispose(); return } }
+  let (old_ax, _, old_aw, _) = tr_a.placed_window_now()
+  let old_cx = old_ax + old_aw * 0.5
+  open_a.set(true)
+  ta.run_for(450.0)
+  // Simulate picking a menu item that renames the trigger button to a much shorter label AND closes the menu
+  title_a.set("HQ")
+  open_a.set(false)
+  ta.frame(ms=16.0)
+  let (new_ax, new_ay, new_aw, _) = tr_a.placed_window_now()
+  let new_cx = new_ax + new_aw * 0.5
+  check(old_aw - new_aw > 80.0, "rename must substantially shrink trigger width (\{old_aw} -> \{new_aw})")
+  check((new_cx - old_cx).abs() > 35.0, "right-aligned shrink must shift trigger center (\{old_cx} -> \{new_cx})")
+
+  // Sample across close morph: trigger drawn width must NEVER go negative or exceed reasonable bounds,
+  // and near end of close the closing glass shell center must converge toward new_cx, NOT old_cx.
+  let tree_a = match ui::view_tree() { Some(vt) => vt; None => { check(false, "tree_a"); ta.dispose(); return } }
+  let mut min_trig_drawn_w = 1.0e9
+  let mut close_shell_cx = -1.0
+  let mut step = 0
+  while step < 18 {
+    ta.frame(ms=16.0)
+    let sh_t = tree_a.ground_drawn_of(tr_a.id())
+    let (_, _, cur_tw, _) = tr_a.placed_window_now()
+    let drawn_tw = cur_tw + sh_t.dw
+    if drawn_tw < min_trig_drawn_w {
+      min_trig_drawn_w = drawn_tw
+    }
+    if step == 10 {
+      // Find the closing popover glass shell (distinct from the trigger pill itself)
+      for g in ta.drawn_glass() {
+        if (g.1 - new_ay).abs() > 2.0 || (g.2 - new_aw).abs() > 2.0 {
+          close_shell_cx = g.0 + g.2 * 0.5
+        }
+      }
+    }
+    step += 1
+  }
+  check(min_trig_drawn_w > 12.0, "trigger pill drawn width must stay strictly positive during shrink-close (min=\{min_trig_drawn_w})")
+  check(close_shell_cx > 0.0, "closing shell glass must still be measurable mid-close")
+  let dist_new = (close_shell_cx - new_cx).abs()
+  let dist_old = (close_shell_cx - old_cx).abs()
+  check(dist_new < dist_old && dist_new < 25.0, "closing morph center \{close_shell_cx} must converge to NEW center \{new_cx} (dist=\{dist_new}), not OLD \{old_cx} (dist=\{dist_old})")
+  ta.run_for(900.0)
+  let (_, _, rest_w, _) = tr_a.placed_window_now()
+  let rest_sh = tree_a.ground_drawn_of(tr_a.id())
+  check((rest_w - new_aw).abs() < 0.5 && rest_sh.dw.abs() < 0.5 && rest_sh.dx.abs() < 0.5, "settled trigger pill must match new width with zero residual morph offset (w=\{rest_w}, dw=\{rest_sh.dw}, dx=\{rest_sh.dx})")
+  ta.dispose()
+
+  // Case A2: Pill-group shrink (long -> short) exercises popover_attach_pill_trigger_morph live shrink path.
+  let open_a2 = signals::signal(false)
+  let title_a2 = signals::signal("Very Long Organization Workspace")
+  let pill_ref_a2 : signals::Ref[Option[view::View]] = ui::ref_new(None)
+  let ta2 = lg_case(fn(host : view::View) -> Unit {
+    let _ = host.box(fn(hdr : view::View) -> Unit {
+      hdr.row(view::Live::Is(true)).width(view::Live::Is(Some(420.0))).lies_along(view::Live::Is(view::Lies::End)).padding(view::Live::Is((16.0, 16.0, 16.0, 0.0)))
+      let grp = liquid_pill_group_node(hdr, fn(pg : view::View) -> Unit {
+        let _ = liquid_popover_node(
+          pg,
+          host,
+          fn() { open_a2.get() },
+          fn(v : Bool) -> Unit { open_a2.set(v) },
+          fn() { title_a2.get() },
+          fn(btn : view::View, _d : headless::Disclosure) -> Unit {
+            btn.height(view::Live::Is(Some(32.0))).padding(view::Live::Is((10.0, 0.0, 10.0, 0.0)))
+            btn.words(view::Live::By(fn() { title_a2.get() }), look=words_at(14.0))
+            bind_pill_press(btn)
+          },
+          fn() { "WsMenuA2" },
+          fn(c : view::View) -> Unit {
+            let _ = c.box(fn(w : view::View) -> Unit {
+              let _ = w.height(view::Live::Is(Some(120.0))).words(view::Live::Is("Pill group shrink menu"))
+            })
+          },
+          placement=headless::Placement::BelowEnd,
+          width=200.0,
+        )
+      })
+      pill_ref_a2.v = Some(grp)
+    })
+  })
+  ta2.run_for(300.0)
+  let grp_a2 = match pill_ref_a2.v { Some(v) => v; None => { check(false, "grp_a2"); ta2.dispose(); return } }
+  let (old_g2x, _, old_g2w, _) = grp_a2.placed_window_now()
+  let old_g2cx = old_g2x + old_g2w * 0.5
+  open_a2.set(true)
+  ta2.run_for(450.0)
+  title_a2.set("HQ")
+  open_a2.set(false)
+  ta2.frame(ms=16.0)
+  let (new_g2x, _, new_g2w, _) = grp_a2.placed_window_now()
+  let new_g2cx = new_g2x + new_g2w * 0.5
+  check(old_g2w - new_g2w > 80.0, "pill group shrink must substantially narrow pill (\{old_g2w} -> \{new_g2w})")
+  let tree_a2 = match ui::view_tree() { Some(vt) => vt; None => { check(false, "tree_a2"); ta2.dispose(); return } }
+  let mut min_g2_drawn_w = 1.0e9
+  let mut close_a2_cx = -1.0
+  let mut step_a2 = 0
+  while step_a2 < 18 {
+    ta2.frame(ms=16.0)
+    let sh_g = tree_a2.ground_drawn_of(grp_a2.id())
+    let (_, _, cur_gw, _) = grp_a2.placed_window_now()
+    let drawn_gw = cur_gw + sh_g.dw
+    if drawn_gw < min_g2_drawn_w {
+      min_g2_drawn_w = drawn_gw
+    }
+    if step_a2 == 13 {
+      match ta2.drawn_by_name("WsMenuA2", role=view::Role::Dialog) {
+        Some(dlg) => {
+          let sh_d = tree_a2.ground_drawn_of(dlg.id)
+          close_a2_cx = dlg.x + sh_d.dx + (dlg.w + sh_d.dw) * 0.5
+        }
+        None => ()
+      }
+    }
+    step_a2 += 1
+  }
+  check(min_g2_drawn_w > 12.0, "pill group drawn width must stay strictly positive during shrink-close (min=\{min_g2_drawn_w})")
+  check(close_a2_cx > 0.0, "pill group closing dialog must be measurable mid-close")
+  let d2_new = (close_a2_cx - new_g2cx).abs()
+  let d2_old = (close_a2_cx - old_g2cx).abs()
+  check(d2_new < d2_old && d2_new < 20.0, "pill group shrink-close center \{close_a2_cx} must converge to NEW \{new_g2cx} (dist=\{d2_new}), not OLD \{old_g2cx} (dist=\{d2_old})")
+  ta2.run_for(900.0)
+  let end_sh_a2 = tree_a2.ground_drawn_of(grp_a2.id())
+  check(end_sh_a2.dw.abs() < 0.5 && end_sh_a2.dx.abs() < 0.5, "settled pill group must have zero residual morph offset")
+  ta2.dispose()
+
+  // Case B: Short -> long rename inside a multi-button BarPillGroup (trig.pill != op, sibling bound_children).
+  let open_b = signals::signal(false)
+  let title_b = signals::signal("Go")
+  let pill_ref_b : signals::Ref[Option[view::View]] = ui::ref_new(None)
+  let sib_ref_b : signals::Ref[Option[view::View]] = ui::ref_new(None)
+  let tb = lg_case(fn(host : view::View) -> Unit {
+    let _ = host.box(fn(hdr : view::View) -> Unit {
+      hdr.row(view::Live::Is(true)).width(view::Live::Is(Some(420.0))).lies_along(view::Live::Is(view::Lies::End)).padding(view::Live::Is((16.0, 16.0, 16.0, 0.0)))
+      let grp = liquid_pill_group_node(hdr, fn(pg : view::View) -> Unit {
+        let sib = pg.box(fn(sb : view::View) -> Unit {
+          sb.width(view::Live::Is(Some(32.0))).height(view::Live::Is(Some(32.0))).words(view::Live::Is("S"))
+          bind_pill_press(sb)
+        })
+        sib_ref_b.v = Some(sib)
+        let _ = liquid_popover_node(
+          pg,
+          host,
+          fn() { open_b.get() },
+          fn(v : Bool) -> Unit { open_b.set(v) },
+          fn() { title_b.get() },
+          fn(btn : view::View, _d : headless::Disclosure) -> Unit {
+            btn.height(view::Live::Is(Some(32.0))).padding(view::Live::Is((10.0, 0.0, 10.0, 0.0)))
+            btn.words(view::Live::By(fn() { title_b.get() }), look=words_at(14.0))
+            bind_pill_press(btn)
+          },
+          fn() { "WsMenuB" },
+          fn(c : view::View) -> Unit {
+            let _ = c.box(fn(w : view::View) -> Unit {
+              let _ = w.height(view::Live::Is(Some(120.0))).words(view::Live::Is("Group menu"))
+            })
+          },
+          placement=headless::Placement::BelowEnd,
+          width=200.0,
+        )
+      })
+      pill_ref_b.v = Some(grp)
+    })
+  })
+  tb.run_for(300.0)
+  let grp_b = match pill_ref_b.v { Some(v) => v; None => { check(false, "grp_b"); tb.dispose(); return } }
+  let sib_b = match sib_ref_b.v { Some(v) => v; None => { check(false, "sib_b"); tb.dispose(); return } }
+  let (old_gx, _, old_gw, _) = grp_b.placed_window_now()
+  let old_gcx = old_gx + old_gw * 0.5
+  open_b.set(true)
+  tb.run_for(450.0)
+  title_b.set("Extended Organization Workspace")
+  open_b.set(false)
+  tb.frame(ms=16.0)
+  let (new_gx, _, new_gw, _) = grp_b.placed_window_now()
+  let new_gcx = new_gx + new_gw * 0.5
+  check(new_gw - old_gw > 80.0, "group trigger rename must expand group pill width (\{old_gw} -> \{new_gw})")
+  let tree_b = match ui::view_tree() { Some(vt) => vt; None => { check(false, "tree_b"); tb.dispose(); return } }
+  let mut close_b_cx = -1.0
+  let mut step_b = 0
+  while step_b < 18 {
+    tb.frame(ms=16.0)
+    if step_b == 13 {
+      match tb.drawn_by_name("WsMenuB", role=view::Role::Dialog) {
+        Some(dlg) => {
+          let sh_d = tree_b.ground_drawn_of(dlg.id)
+          close_b_cx = dlg.x + sh_d.dx + (dlg.w + sh_d.dw) * 0.5
+        }
+        None => ()
+      }
+    }
+    step_b += 1
+  }
+  check(close_b_cx > 0.0, "group closing dialog must be measurable mid-close")
+  let dist_b_new = (close_b_cx - new_gcx).abs()
+  let dist_b_old = (close_b_cx - old_gcx).abs()
+  check(dist_b_new < dist_b_old && dist_b_new < 20.0, "group closing morph center \{close_b_cx} must converge to NEW group center \{new_gcx} (dist=\{dist_b_new}), not OLD \{old_gcx} (dist=\{dist_b_old})")
+  tb.run_for(900.0)
+  let (_, _, end_gw, _) = grp_b.placed_window_now()
+  let end_sh = tree_b.ground_drawn_of(grp_b.id())
+  let (sib_wx, sib_wy, _, _) = sib_b.placed_window_now()
+  let mut sib_drawn_ok = false
+  for d in tb.drawn() {
+    if d.id == sib_b.id() {
+      sib_drawn_ok = (d.x - sib_wx).abs() < 0.5 && (d.y - sib_wy).abs() < 0.5
+    }
+  }
+  check((end_gw - new_gw).abs() < 0.5 && end_sh.dw.abs() < 0.5 && sib_drawn_ok, "settled group & sibling must have exact new width and zero residual offset")
+  tb.dispose()
+
+  // Case C: Trigger unmounted mid-close falls back safely to last valid geometry without panic or NaN.
+  let open_c = signals::signal(false)
+  let show_trig_c = signals::signal(true)
+  let tc = lg_case(fn(host : view::View) -> Unit {
+    host.show(fn() { show_trig_c.get() }, fn(slot : view::View) -> Unit {
+      let _ = liquid_popover_button_node(
+        slot,
+        host,
+        fn() { open_c.get() },
+        fn(v : Bool) -> Unit { open_c.set(v) },
+        fn() { "Transient" },
+        fn(c : view::View) -> Unit {
+          let _ = c.box(fn(w : view::View) -> Unit {
+            let _ = w.height(view::Live::Is(Some(90.0))).words(view::Live::Is("Body"))
+          })
+        },
+        content_label=fn() { "WsMenuC" },
+        width=180.0,
+      )
+    })
+  })
+  tc.run_for(250.0)
+  open_c.set(true)
+  tc.run_for(400.0)
+  open_c.set(false)
+  tc.frame(ms=16.0)
+  show_trig_c.set(false)
+  tc.run_for(900.0)
+  tc.dispose()
+}
+
+test "lg_morph_handoff_trigger_face_tracks_live_rename_and_single_frame_jump" {
+  let check = fn(cond : Bool, msg : String) -> Unit {
+    if !cond {
+      panic(msg)
+    }
+  }
+  // 1. Standalone right-aligned liquid_menu_node: clicking item renames trigger long -> short;
+  //    visible trigger_face copy must match live trigger width/x on every bridging frame.
+  let open_m = signals::signal(false)
+  let title_m = signals::signal("Very Long Workspace Title")
+  let opener_m : signals::Ref[Option[view::View]] = ui::ref_new(None)
+  let copy_m : signals::Ref[Option[view::View]] = ui::ref_new(None)
+  let tm = lg_case(fn(host : view::View) -> Unit {
+    let _ = host.box(fn(h : view::View) -> Unit {
+      h.row(view::Live::Is(true)).width(view::Live::Is(Some(420.0))).lies_along(view::Live::Is(view::Lies::End))
+      opener_m.v = Some(
+        liquid_menu_node(
+          h,
+          host,
+          fn() { open_m.get() },
+          fn(v : Bool) -> Unit { open_m.set(v) },
+          fn() { title_m.get() },
+          fn(b : view::View, _d : headless::Disclosure) -> Unit {
+            b.height(view::Live::Is(Some(36.0))).padding(view::Live::Is((10.0, 0.0, 10.0, 0.0)))
+            let _ = b.words(view::Live::By(fn() { title_m.get() }), look=words_at(14.0))
+          },
+          fn() { [LiquidMenuEntry::item(label="HQ", on_select=fn() { title_m.set("HQ") })] },
+          placement=headless::Placement::BelowEnd,
+          trigger_face=fn(b : view::View) -> Unit {
+            copy_m.v = Some(b)
+            let _ = b.words(view::Live::By(fn() { title_m.get() }), look=words_at(14.0))
+          },
+        ),
+      )
+    })
+  })
+  tm.run_for(300.0)
+  open_m.set(true)
+  tm.run_for(450.0)
+  let op_m = match opener_m.v { Some(v) => v; None => { check(false, "missing opener_m"); tm.dispose(); return } }
+  let cp_m = match copy_m.v { Some(v) => v; None => { check(false, "missing copy_m"); tm.dispose(); return } }
+  let (_, _, bw_m, _) = op_m.placed_window_now()
+  tm.click(view::Role::MenuItem, label="HQ")
+  let tree_m = match ui::view_tree() { Some(vt) => vt; None => { check(false, "missing tree_m"); tm.dispose(); return } }
+  let mut saw_visible_m = false
+  let mut i_m = 0
+  while i_m < 32 {
+    tm.frame(ms=8.0)
+    let (x, _, w, _) = op_m.placed_window_now()
+    let (cx, _, cw, _) = cp_m.placed_window_now()
+    match tree_m.drawn_of(cp_m.id()) {
+      Some(d) if d.alpha > 0.95 => {
+        saw_visible_m = true
+        check(
+          (cw - w).abs() <= 1.0 && (cx - x).abs() <= 1.0,
+          "standalone menu trigger_face at \{(i_m + 1) * 8}ms must match live trigger (old=\{bw_m}, trigger=\{x}/\{w}, copy=\{cx}/\{cw})",
+        )
+      }
+      _ => ()
+    }
+    i_m += 1
+  }
+  check(saw_visible_m && title_m.get() == "HQ" && !open_m.get(), "standalone menu selection and bridging handoff must both run")
+  tm.dispose()
+
+  // 2. Left-aligned toolbar with BelowEnd (inset 0 / 260) and BelowCenter (inset 260):
+  //    leaving panel holds its last beside position while trigger shrinks on its left edge,
+  //    so trigger_face must map live trigger window coordinates into panel-local coordinates.
+  let check_left_aligned = fn(inset : Double, placement : headless::Placement) -> Unit {
+    let open_l = signals::signal(false)
+    let title_l = signals::signal("Very Long Workspace Title")
+    let opener_l : signals::Ref[Option[view::View]] = ui::ref_new(None)
+    let copy_l : signals::Ref[Option[view::View]] = ui::ref_new(None)
+    let tl = lg_case(fn(host : view::View) -> Unit {
+      let _ = host.box(fn(h : view::View) -> Unit {
+        h.row(view::Live::Is(true)).width(view::Live::Is(Some(720.0))).padding(view::Live::Is((inset, 0.0, 0.0, 0.0))).lies_along(view::Live::Is(view::Lies::Start))
+        opener_l.v = Some(
+          liquid_menu_node(
+            h,
+            host,
+            fn() { open_l.get() },
+            fn(v : Bool) -> Unit { open_l.set(v) },
+            fn() { title_l.get() },
+            fn(b : view::View, _d : headless::Disclosure) -> Unit {
+              b.height(view::Live::Is(Some(36.0))).padding(view::Live::Is((10.0, 0.0, 10.0, 0.0)))
+              let _ = b.words(view::Live::By(fn() { title_l.get() }), look=words_at(14.0))
+            },
+            fn() { [LiquidMenuEntry::item(label="HQ", on_select=fn() { title_l.set("HQ") })] },
+            placement=placement,
+            trigger_face=fn(b : view::View) -> Unit {
+              copy_l.v = Some(b)
+              let _ = b.words(view::Live::By(fn() { title_l.get() }), look=words_at(14.0))
+            },
+          ),
+        )
+      })
+    })
+    tl.run_for(300.0)
+    open_l.set(true)
+    tl.run_for(450.0)
+    let op_l = match opener_l.v { Some(v) => v; None => { check(false, "missing opener_l"); tl.dispose(); return } }
+    let cp_l = match copy_l.v { Some(v) => v; None => { check(false, "missing copy_l"); tl.dispose(); return } }
+    let (_, _, bw_l, _) = op_l.placed_window_now()
+    tl.click(view::Role::MenuItem, label="HQ")
+    let tree_l = match ui::view_tree() { Some(vt) => vt; None => { check(false, "missing tree_l"); tl.dispose(); return } }
+    let mut saw_visible_l = false
+    let mut i_l = 0
+    while i_l < 32 {
+      tl.frame(ms=8.0)
+      let (x, _, w, _) = op_l.placed_window_now()
+      let (cx, _, cw, _) = cp_l.placed_window_now()
+      match tree_l.drawn_of(cp_l.id()) {
+        Some(d) if d.alpha > 0.95 && w < bw_l - 40.0 => {
+          saw_visible_l = true
+          check(
+            (cw - w).abs() <= 1.0 && (cx - x).abs() <= 1.0,
+            "left-aligned menu copy at inset=\{inset} \{(i_l + 1) * 8}ms must match trigger (trigger=\{x}/\{w}, copy=\{cx}/\{cw})",
+          )
+        }
+        _ => ()
+      }
+      i_l += 1
+    }
+    check(saw_visible_l && title_l.get() == "HQ" && !open_l.get(), "left-aligned menu handoff must run")
+    tl.dispose()
+  }
+  check_left_aligned(0.0, headless::Placement::BelowEnd)
+  check_left_aligned(260.0, headless::Placement::BelowEnd)
+  check_left_aligned(260.0, headless::Placement::BelowCenter)
+
+  // 3. BarPillGroup menu with sibling button: long -> short rename updates visible trigger_face.
+  let open_g = signals::signal(false)
+  let title_g = signals::signal("Very Long Workspace Title")
+  let opener_g : signals::Ref[Option[view::View]] = ui::ref_new(None)
+  let copy_g : signals::Ref[Option[view::View]] = ui::ref_new(None)
+  let tg = lg_case(fn(host : view::View) -> Unit {
+    let _ = host.box(fn(h : view::View) -> Unit {
+      h.row(view::Live::Is(true)).width(view::Live::Is(Some(420.0))).lies_along(view::Live::Is(view::Lies::End))
+      let _ = liquid_bar_pill_group_node(h, fn(pg : view::View) -> Unit {
+        pg.box(fn(sib : view::View) -> Unit {
+          let _ = sib.width(view::Live::Is(Some(34.0))).height(view::Live::Is(Some(30.0))).words(view::Live::Is("S"))
+        })
+        opener_g.v = Some(
+          liquid_menu_node(
+            pg,
+            host,
+            fn() { open_g.get() },
+            fn(v : Bool) -> Unit { open_g.set(v) },
+            fn() { title_g.get() },
+            fn(b : view::View, _d : headless::Disclosure) -> Unit {
+              b.height(view::Live::Is(Some(36.0))).padding(view::Live::Is((10.0, 0.0, 10.0, 0.0)))
+              let _ = b.words(view::Live::By(fn() { title_g.get() }), look=words_at(14.0))
+            },
+            fn() { [LiquidMenuEntry::item(label="HQ", on_select=fn() { title_g.set("HQ") })] },
+            placement=headless::Placement::BelowEnd,
+            trigger_face=fn(b : view::View) -> Unit {
+              copy_g.v = Some(b)
+              let _ = b.words(view::Live::By(fn() { title_g.get() }), look=words_at(14.0))
+            },
+          ),
+        )
+      })
+    })
+  })
+  tg.run_for(300.0)
+  open_g.set(true)
+  tg.run_for(450.0)
+  let op_g = match opener_g.v { Some(v) => v; None => { check(false, "missing opener_g"); tg.dispose(); return } }
+  let cp_g = match copy_g.v { Some(v) => v; None => { check(false, "missing copy_g"); tg.dispose(); return } }
+  tg.click(view::Role::MenuItem, label="HQ")
+  let tree_g = match ui::view_tree() { Some(vt) => vt; None => { check(false, "missing tree_g"); tg.dispose(); return } }
+  let mut saw_visible_g = false
+  let mut i_g = 0
+  while i_g < 32 {
+    tg.frame(ms=8.0)
+    let (x, _, w, _) = op_g.placed_window_now()
+    let (cx, _, cw, _) = cp_g.placed_window_now()
+    match tree_g.drawn_of(cp_g.id()) {
+      Some(d) if d.alpha > 0.95 => {
+        saw_visible_g = true
+        check(
+          (cw - w).abs() <= 1.0 && (cx - x).abs() <= 1.0,
+          "BarPillGroup menu trigger_face at \{(i_g + 1) * 8}ms must match live trigger (trigger=\{x}/\{w}, copy=\{cx}/\{cw})",
+        )
+      }
+      _ => ()
+    }
+    i_g += 1
+  }
+  check(saw_visible_g && title_g.get() == "HQ" && !open_g.get(), "BarPillGroup menu selection and bridging handoff must both run")
+  tg.dispose()
+
+  // 4. Standalone popover short -> long rename with a single 32ms frame jump must match in the same frame.
+  let open_p = signals::signal(false)
+  let title_p = signals::signal("Go")
+  let opener_p : signals::Ref[Option[view::View]] = ui::ref_new(None)
+  let copy_p : signals::Ref[Option[view::View]] = ui::ref_new(None)
+  let tp = lg_case(fn(host : view::View) -> Unit {
+    let _ = host.box(fn(h : view::View) -> Unit {
+      h.row(view::Live::Is(true)).width(view::Live::Is(Some(420.0))).lies_along(view::Live::Is(view::Lies::End))
+      opener_p.v = Some(
+        liquid_popover_node(
+          h,
+          host,
+          fn() { open_p.get() },
+          fn(v : Bool) -> Unit { open_p.set(v) },
+          fn() { title_p.get() },
+          fn(b : view::View, _d : headless::Disclosure) -> Unit {
+            b.height(view::Live::Is(Some(36.0))).padding(view::Live::Is((10.0, 0.0, 10.0, 0.0)))
+            let _ = b.words(view::Live::By(fn() { title_p.get() }), look=words_at(14.0))
+          },
+          fn() { "Popover" },
+          fn(c : view::View) -> Unit {
+            let _ = c.box(fn(w : view::View) -> Unit {
+              let _ = w.height(view::Live::Is(Some(100.0))).words(view::Live::Is("body"))
+            })
+          },
+          placement=headless::Placement::BelowEnd,
+          trigger_face=fn(b : view::View) -> Unit {
+            copy_p.v = Some(b)
+            let _ = b.words(view::Live::By(fn() { title_p.get() }), look=words_at(14.0))
+          },
+        ),
+      )
+    })
+  })
+  tp.run_for(300.0)
+  open_p.set(true)
+  tp.run_for(450.0)
+  let op_p = match opener_p.v { Some(v) => v; None => { check(false, "missing opener_p"); tp.dispose(); return } }
+  let cp_p = match copy_p.v { Some(v) => v; None => { check(false, "missing copy_p"); tp.dispose(); return } }
+  let (_, _, bw_p, _) = op_p.placed_window_now()
+  title_p.set("Very Long Workspace Title")
+  open_p.set(false)
+  tp.frame(ms=32.0)
+  let tree_p = match ui::view_tree() { Some(vt) => vt; None => { check(false, "missing tree_p"); tp.dispose(); return } }
+  let (x1, _, w1, _) = op_p.placed_window_now()
+  let (cx1, _, cw1, _) = cp_p.placed_window_now()
+  check(w1 > bw_p + 40.0, "popover trigger must expand (\{bw_p} -> \{w1})")
+  match tree_p.drawn_of(cp_p.id()) {
+    Some(d) if d.alpha > 0.95 => {
+      check((cw1 - w1).abs() <= 1.0 && (cx1 - x1).abs() <= 1.0, "same-frame 32ms jump trigger_face must match (trigger=\{x1}/\{w1}, copy=\{cx1}/\{cw1})")
+    }
+    _ => ()
+  }
+  let mut i_p = 0
+  while i_p < 20 {
+    tp.frame(ms=8.0)
+    let (x, _, w, _) = op_p.placed_window_now()
+    let (cx, _, cw, _) = cp_p.placed_window_now()
+    match tree_p.drawn_of(cp_p.id()) {
+      Some(d) if d.alpha > 0.95 => {
+        check((cw - w).abs() <= 1.0 && (cx - x).abs() <= 1.0, "popover trigger_face must match live trigger (trigger=\{x}/\{w}, copy=\{cx}/\{cw})")
+      }
+      _ => ()
+    }
+    i_p += 1
+  }
+  tp.dispose()
+}
+
+test "lg_pill_popover_reopen_mid_close_single_axis_collapse_and_live_beside" {
+  let check = fn(cond : Bool, msg : String) -> Unit {
+    if !cond {
+      panic(msg)
+    }
+  }
+  // 1. Interrupted reopen mid-close (both after close started and during settle_delay_ms) must
+  //    cancel pending close/restore timers, continue smoothly without flashing to a tiny pill,
+  //    restore full alpha=1, and still close cleanly afterward.
+  let run_reopen = fn(close_wait_ms : Double, open_wait_ms : Double, shrink_sib : Bool) -> Unit {
+    let opened = signals::signal(false)
+    let sibling_h = signals::signal(140.0)
+    let tr_ref : signals::Ref[Option[view::View]] = ui::ref_new(None)
+    let t = lg_case(fn(host : view::View) -> Unit {
+      let _ = liquid_pill_group_node(
+        host,
+        fn(pg : view::View) -> Unit {
+          pg.box(fn(sib : view::View) -> Unit {
+            let _ = sib.width(view::Live::Is(Some(30.0))).height(view::Live::By(fn() { Some(sibling_h.get()) }))
+          })
+          let op = liquid_popover_node(
+            pg,
+            host,
+            fn() { opened.get() },
+            fn(b : Bool) -> Unit { opened.set(b) },
+            fn() { "V" },
+            fn(tr : view::View, _d : headless::Disclosure) -> Unit {
+              tr.width(view::Live::Is(Some(34.0))).height(view::Live::Is(Some(32.0)))
+              bind_pill_press(tr)
+            },
+            fn() { "VertReopen" },
+            fn(c : view::View) -> Unit {
+              let _ = c.box(fn(w : view::View) -> Unit {
+                let _ = w.height(view::Live::Is(Some(86.0))).words(view::Live::Is("body"))
+              })
+            },
+            placement=headless::Placement::RightEnd,
+            // (its body 126 wide inside the overlay inset, as the fixture was made)
+            width=126.0 + 2.0 * ovl_popover_pad,
+          )
+          tr_ref.v = Some(op)
+        },
+        direction=PillDirection::Vertical,
+      )
+    })
+    t.run_for(300.0)
+    let op = match tr_ref.v { Some(v) => v; None => { check(false, "missing op"); t.dispose(); return } }
+    let (_, old_y, _, _) = op.placed_window_now()
+    opened.set(true)
+    t.run_for(open_wait_ms)
+    if shrink_sib {
+      sibling_h.set(32.0)
+    }
+    opened.set(false)
+    t.run_for(close_wait_ms)
+    let tree = match ui::view_tree() { Some(vt) => vt; None => { check(false, "missing tree"); t.dispose(); return } }
+    let pre = require_drawn(t, "VertReopen", view::Role::Dialog)
+    let pre_sh = tree.ground_drawn_of(pre.id)
+    let pre_w = pre.w + pre_sh.dw
+    let pre_h = pre.h + pre_sh.dh
+    if shrink_sib {
+      let (_, y, _, h) = op.placed_window_now()
+      let cy = pre.y + pre_sh.dy + pre_h * 0.5
+      check(old_y - y > 80.0 && (cy - y - h * 0.5).abs() <= 20.0, "vertical close must track new trigger Y")
+    }
+    opened.set(true)
+    t.frame(ms=1.0)
+    let next1 = require_drawn(t, "VertReopen", view::Role::Dialog)
+    let next1_sh = tree.ground_drawn_of(next1.id)
+    let next1_w = next1.w + next1_sh.dw
+    let next1_h = next1.h + next1_sh.dh
+    check(
+      pre_w - next1_w <= 45.0 && pre_h - next1_h <= 45.0 && next1.alpha >= 0.1,
+      "reopen +1ms must not flash down to tiny pill (before=\{pre_w}x\{pre_h}, next=\{next1_w}x\{next1_h}, alpha=\{next1.alpha})",
+    )
+    t.frame(ms=16.0)
+    let next16 = require_drawn(t, "VertReopen", view::Role::Dialog)
+    let next16_sh = tree.ground_drawn_of(next16.id)
+    let next16_w = next16.w + next16_sh.dw
+    let next16_h = next16.h + next16_sh.dh
+    check(
+      pre_w - next16_w <= 45.0 && pre_h - next16_h <= 45.0 && next16.alpha >= 0.1,
+      "reopen +16ms must stay continuous (before=\{pre_w}x\{pre_h}, next=\{next16_w}x\{next16_h}, alpha=\{next16.alpha})",
+    )
+    t.run_for(700.0)
+    let mut visible = 0
+    for item in t.drawn() {
+      if tree.said_label(item.id) == "VertReopen" && item.alpha > 0.99 {
+        visible += 1
+      }
+    }
+    let r = require_drawn(t, "VertReopen", view::Role::Dialog)
+    let rs = tree.ground_drawn_of(r.id)
+    check(
+      visible == 1 && r.alpha > 0.99 && rs.dx.abs() <= 0.1 && rs.dy.abs() <= 0.1 && rs.dw.abs() <= 0.1 && rs.dh.abs() <= 0.1,
+      "reopened panel must settle fully visible with zero morph delta (visible=\{visible}, alpha=\{r.alpha}, dx=\{rs.dx}, dy=\{rs.dy}, dw=\{rs.dw}, dh=\{rs.dh})",
+    )
+    opened.set(false)
+    t.run_for(950.0)
+    check(t.drawn_by_name("VertReopen", role=view::Role::Dialog).is_none(), "panel must unmount cleanly after second close")
+    t.dispose()
+  }
+  run_reopen(48.0, 480.0, false)
+  run_reopen(224.0, 480.0, true)
+  run_reopen(224.0, 480.0, false)
+  run_reopen(48.0, 96.0, false)
+
+  // 2. Single-axis zero-width pill collapse mid-close must retain last valid 2D rect.
+  let sim_collapse = fn(collapse : Bool) -> Double {
+    let opened = signals::signal(false)
+    let group_width = signals::signal(200.0)
+    let gref : signals::Ref[Option[view::View]] = ui::ref_new(None)
+    let t = lg_case(fn(host : view::View) -> Unit {
+      let _ = host.box(fn(h : view::View) -> Unit {
+        h.row(view::Live::Is(true)).width(view::Live::Is(Some(420.0))).lies_along(view::Live::Is(view::Lies::End))
+        let g = liquid_pill_group_node(
+          h,
+          fn(pg : view::View) -> Unit {
+            let _ = liquid_popover_node(
+              pg,
+              host,
+              fn() { opened.get() },
+              fn(b : Bool) -> Unit { opened.set(b) },
+              fn() { "Op" },
+              fn(tr : view::View, _d : headless::Disclosure) -> Unit {
+                tr.width(view::Live::Is(Some(34.0))).height(view::Live::Is(Some(32.0)))
+                bind_pill_press(tr)
+              },
+              fn() { "CollapsePanel" },
+              fn(c : view::View) -> Unit {
+                let _ = c.box(fn(w : view::View) -> Unit {
+                  let _ = w.height(view::Live::Is(Some(80.0))).words(view::Live::Is("body"))
+                })
+              },
+              placement=headless::Placement::BelowEnd,
+              // (its body 156 wide inside the overlay inset, as the fixture was made)
+              width=156.0 + 2.0 * ovl_popover_pad,
+            )
+          },
+          pad=0.0,
+        )
+        gref.v = Some(g.width(view::Live::By(fn() { Some(group_width.get()) })))
+      })
+    })
+    t.run_for(300.0)
+    opened.set(true)
+    t.run_for(450.0)
+    opened.set(false)
+    t.run_for(128.0)
+    if collapse {
+      group_width.set(0.0)
+    }
+    t.run_for(96.0)
+    let panel = require_drawn(t, "CollapsePanel", view::Role::Dialog)
+    let tree = match ui::view_tree() { Some(vt) => vt; None => { check(false, "tree"); t.dispose(); return 0.0 } }
+    let sh = tree.ground_drawn_of(panel.id)
+    let cx = panel.x + sh.dx + (panel.w + sh.dw) * 0.5
+    t.dispose()
+    cx
+  }
+  let ctrl_cx = sim_collapse(false)
+  let zero_cx = sim_collapse(true)
+  check((zero_cx - ctrl_cx).abs() <= 12.0, "single-axis 0x40 pill collapse must retain last valid rect (ctrl=\{ctrl_cx}, zero=\{zero_cx})")
+
+  // 3. RightStart pill popover whose trigger widens while open must match fresh mount x.
+  let sim_right = fn(initial_w : Double) -> Double {
+    let opened = signals::signal(false)
+    let size = signals::signal(initial_w)
+    let t = lg_case(fn(host : view::View) -> Unit {
+      let _ = liquid_pill_group_node(host, fn(pg : view::View) -> Unit {
+        let _ = liquid_popover_node(
+          pg,
+          host,
+          fn() { opened.get() },
+          fn(b : Bool) -> Unit { opened.set(b) },
+          fn() { "Trigger" },
+          fn(tr : view::View, _d : headless::Disclosure) -> Unit {
+            tr.width(view::Live::By(fn() { Some(size.get()) })).height(view::Live::Is(Some(32.0)))
+            bind_pill_press(tr)
+          },
+          fn() { "RightPanel" },
+          fn(c : view::View) -> Unit {
+            let _ = c.box(fn(w : view::View) -> Unit {
+              let _ = w.height(view::Live::Is(Some(86.0))).words(view::Live::Is("body"))
+            })
+          },
+          placement=headless::Placement::RightStart,
+          width=126.0 + 2.0 * ovl_popover_pad,
+        )
+      })
+    })
+    t.run_for(300.0)
+    opened.set(true)
+    t.run_for(500.0)
+    size.set(144.0)
+    t.run_for(500.0)
+    let d = require_drawn(t, "RightPanel", view::Role::Dialog)
+    t.dispose()
+    d.x
+  }
+  let reflow_x = sim_right(44.0)
+  let fresh_x = sim_right(144.0)
+  check((reflow_x - fresh_x).abs() <= 0.5, "RightStart reflowed x=\{reflow_x} must match fresh mount x=\{fresh_x}")
+
+  // 4. All four auto-flips (Above->Bottom, Below->Top, Left->Right, Right->Left) must use actual placed side
+  //    (Tree::went_over) so glass shell width expands smoothly with zero end-of-morph jump.
+  let check_flip = fn(placement : headless::Placement, is_horizontal : Bool, toward_end : Bool) -> Unit {
+    let opened = signals::signal(false)
+    let content : signals::Ref[Option[view::View]] = ui::ref_new(None)
+    let t = lg_case(fn(host : view::View) -> Unit {
+      let _ = host.box(fn(slot : view::View) -> Unit {
+        slot.padding(
+          view::Live::Is(
+            if toward_end {
+              if is_horizontal { (610.0, 0.0, 0.0, 0.0) } else { (0.0, 430.0, 0.0, 0.0) }
+            } else {
+              (0.0, 0.0, 0.0, 0.0)
+            },
+          ),
+        )
+        let _ = liquid_popover_button_node(
+          slot,
+          host,
+          fn() { opened.get() },
+          fn(v : Bool) -> Unit { opened.set(v) },
+          fn() { "Go" },
+          fn(c : view::View) -> Unit {
+            content.v = Some(c)
+            let _ = c.box(fn(b : view::View) -> Unit {
+              let _ = b.height(view::Live::Is(Some(140.0))).words(view::Live::Is("Options"))
+            })
+          },
+          width=260.0,
+          placement=placement,
+          content_label=fn() { "FlipMeasured" },
+        )
+      })
+    })
+    t.run_for(320.0)
+    opened.set(true)
+    t.run_for(160.0)
+    let panel = require_drawn(t, "FlipMeasured", view::Role::Dialog)
+    let c = match content.v { Some(v) => v; None => { check(false, "no content"); t.dispose(); return } }
+    let inner = match c.parent() { Some(v) => v; None => { check(false, "no inner"); t.dispose(); return } }
+    let tree = match ui::view_tree() { Some(v) => v; None => { check(false, "no tree"); t.dispose(); return } }
+    let shell = inner.kids()[3]
+    let expected_side = if is_horizontal {
+      if toward_end { view::Side::Left } else { view::Side::Right }
+    } else if toward_end {
+      view::Side::Top
+    } else {
+      view::Side::Bottom
+    }
+    check(tree.went_over(panel.id) == Some(expected_side), "flip fixture must place on opposite side")
+    let mut prev = -1.0
+    let mut step = 0
+    while step < 80 {
+      t.frame(ms=16.0)
+      let ds = match tree.drawn_of(shell.id()) { Some(v) => v; None => { check(false, "shell not drawn"); t.dispose(); return } }
+      let sh = tree.ground_drawn_of(shell.id())
+      let w = ds.w + sh.dw
+      if prev > 0.0 {
+        check((w - prev).abs() <= 60.0, "auto-flip shell width jump \{prev} -> \{w} at step \{step}")
+      }
+      prev = w
+      step += 1
+    }
+    check((prev - 260.0).abs() <= 2.0, "auto-flip settled shell width=\{prev}")
+    t.dispose()
+  }
+  check_flip(headless::Placement::AboveStart, false, false)
+  check_flip(headless::Placement::BelowStart, false, true)
+  check_flip(headless::Placement::LeftStart, true, false)
+  check_flip(headless::Placement::RightStart, true, true)
+
+  // 5. Horizontal multi-button pill group mid-close reopen must remain continuous in both center and size (0ms & +1ms).
+  let check_row_reopen = fn(dt_ms : Double) -> Unit {
+    let opened = signals::signal(false)
+    let t = lg_case(fn(host : view::View) -> Unit {
+      let _ = liquid_pill_group_node(
+        host,
+        fn(pg : view::View) -> Unit {
+          pg.box(fn(sib : view::View) -> Unit {
+            let _ = sib.width(view::Live::Is(Some(160.0))).height(view::Live::Is(Some(30.0)))
+          })
+          let _ = liquid_popover_node(
+            pg,
+            host,
+            fn() { opened.get() },
+            fn(b : Bool) -> Unit { opened.set(b) },
+            fn() { "RowBtn" },
+            fn(tr : view::View, _d : headless::Disclosure) -> Unit {
+              tr.width(view::Live::Is(Some(34.0))).height(view::Live::Is(Some(32.0)))
+              bind_pill_press(tr)
+            },
+            fn() { "RowReopen" },
+            fn(c : view::View) -> Unit {
+              let _ = c.box(fn(w : view::View) -> Unit {
+                let _ = w.height(view::Live::Is(Some(86.0))).words(view::Live::Is("body"))
+              })
+            },
+            placement=headless::Placement::BelowEnd,
+            width=126.0 + 2.0 * ovl_popover_pad,
+          )
+        },
+        direction=PillDirection::Horizontal,
+      )
+    })
+    t.run_for(300.0)
+    opened.set(true)
+    t.run_for(480.0)
+    opened.set(false)
+    t.run_for(224.0)
+    let tree = match ui::view_tree() { Some(vt) => vt; None => { check(false, "tree"); t.dispose(); return } }
+    let d0 = require_drawn(t, "RowReopen", view::Role::Dialog)
+    let s0 = tree.ground_drawn_of(d0.id)
+    let w0 = d0.w + s0.dw
+    let h0 = d0.h + s0.dh
+    let cx0 = d0.x + s0.dx + w0 * 0.5
+    let cy0 = d0.y + s0.dy + h0 * 0.5
+    opened.set(true)
+    t.frame(ms=dt_ms)
+    let d1 = require_drawn(t, "RowReopen", view::Role::Dialog)
+    let s1 = tree.ground_drawn_of(d1.id)
+    let w1 = d1.w + s1.dw
+    let h1 = d1.h + s1.dh
+    let cx1 = d1.x + s1.dx + w1 * 0.5
+    let cy1 = d1.y + s1.dy + h1 * 0.5
+    check(
+      d1.alpha >= 0.9 && (cx1 - cx0).abs() <= 12.0 && (cy1 - cy0).abs() <= 12.0 &&
+      (w1 - w0).abs() <= 12.0 && (h1 - h0).abs() <= 12.0,
+      "horizontal reopen dt=\{dt_ms}ms jumped: center=(\{cx0},\{cy0})->(\{cx1},\{cy1}), size=\{w0}x\{h0}->\{w1}x\{h1}, alpha=\{d1.alpha}",
+    )
+    t.run_for(700.0)
+    let ds = require_drawn(t, "RowReopen", view::Role::Dialog)
+    let ss = tree.ground_drawn_of(ds.id)
+    check(ds.alpha > 0.99 && ss.dw.abs() <= 0.1 && ss.dh.abs() <= 0.1, "horizontal reopened panel must settle cleanly")
+    t.dispose()
+  }
+  check_row_reopen(0.0)
+  check_row_reopen(1.0)
+
+  // 6. Mid-close reopen after trigger rename (shrink & grow) and second reversal inside close-settle delay
+  // must stay continuous in window space without jumping to the shifted panel origin or dropping active blend.
+  let check_row_handoff = fn(rename : Bool, grow : Bool, repeated : Bool) -> Unit {
+    let opened = signals::signal(false)
+    let short = "HQ"
+    let long = "Very Long Workspace Title"
+    let title = signals::signal(if grow { short } else { long })
+    let t = lg_case(fn(host : view::View) -> Unit {
+      let _ = liquid_pill_group_node(
+        host,
+        fn(pg : view::View) -> Unit {
+          pg.box(fn(sib : view::View) -> Unit {
+            let _ = sib.width(view::Live::Is(Some(160.0))).height(view::Live::Is(Some(30.0)))
+          })
+          let _ = liquid_popover_node(
+            pg,
+            host,
+            fn() { opened.get() },
+            fn(b : Bool) -> Unit { opened.set(b) },
+            fn() { title.get() },
+            fn(tr : view::View, _d : headless::Disclosure) -> Unit {
+              tr
+              .height(view::Live::Is(Some(32.0)))
+              .padding(view::Live::Is((10.0, 0.0, 10.0, 0.0)))
+              .words(view::Live::By(fn() { title.get() }), look=words_at(14.0))
+              bind_pill_press(tr)
+            },
+            fn() { "RowHandoff" },
+            fn(c : view::View) -> Unit {
+              let _ = c.box(fn(w : view::View) -> Unit {
+                let _ = w.height(view::Live::Is(Some(86.0))).words(view::Live::Is("body"))
+              })
+            },
+            placement=headless::Placement::BelowEnd,
+            width=126.0 + 2.0 * ovl_popover_pad,
+          )
+        },
+        direction=PillDirection::Horizontal,
+      )
+    })
+    t.run_for(300.0)
+    opened.set(true)
+    t.run_for(500.0)
+    if rename {
+      title.set(if grow { long } else { short })
+    }
+    opened.set(false)
+    t.run_for(224.0)
+    if repeated {
+      opened.set(true)
+      t.run_for(32.0)
+      opened.set(false)
+      t.run_for(24.0)
+    }
+    let tree = match ui::view_tree() { Some(vt) => vt; None => { check(false, "tree"); t.dispose(); return } }
+    let d0 = require_drawn(t, "RowHandoff", view::Role::Dialog)
+    let s0 = tree.ground_drawn_of(d0.id)
+    let w0 = d0.w + s0.dw
+    let h0 = d0.h + s0.dh
+    let cx0 = d0.x + s0.dx + w0 * 0.5
+    let cy0 = d0.y + s0.dy + h0 * 0.5
+    opened.set(true)
+    t.frame(ms=1.0)
+    let d1 = require_drawn(t, "RowHandoff", view::Role::Dialog)
+    let s1 = tree.ground_drawn_of(d1.id)
+    let w1 = d1.w + s1.dw
+    let h1 = d1.h + s1.dh
+    let cx1 = d1.x + s1.dx + w1 * 0.5
+    let cy1 = d1.y + s1.dy + h1 * 0.5
+    check(
+      d0.alpha >= 0.95 && d1.alpha >= 0.95 && (cx1 - cx0).abs() <= 12.0 && (cy1 - cy0).abs() <= 12.0 &&
+      (w1 - w0).abs() <= 12.0 && (h1 - h0).abs() <= 12.0,
+      "row handoff rename=\{rename} grow=\{grow} repeated=\{repeated} jumped: center=(\{cx0},\{cy0})->(\{cx1},\{cy1}), size=\{w0}x\{h0}->\{w1}x\{h1}, alpha=\{d0.alpha}->\{d1.alpha}",
+    )
+    t.run_for(800.0)
+    let ds = require_drawn(t, "RowHandoff", view::Role::Dialog)
+    let ss = tree.ground_drawn_of(ds.id)
+    check(ds.alpha > 0.99 && ss.dx.abs() <= 0.1 && ss.dw.abs() <= 0.1, "row handoff reopened panel must settle cleanly")
+    opened.set(false)
+    t.run_for(900.0)
+    check(t.drawn_by_name("RowHandoff", role=view::Role::Dialog).is_none(), "row handoff must unmount cleanly")
+    t.dispose()
+  }
+  check_row_handoff(true, false, false)
+  check_row_handoff(true, true, false)
+  check_row_handoff(false, false, true)
+}
+
+test "lg_pill_popover_asymmetric_close_handoff_no_horizontal_teleport" {
+  ui::set_glass_solid(None)
+  ui::set_reduced_motion(None)
+  set_dark(Some(false))
+
+  let opened = signals::signal(false)
+  let pill_ref : signals::Ref[Option[view::View]] = ui::ref_new(None)
+  let trig_ref : signals::Ref[Option[PillTriggerScope]] = ui::ref_new(None)
+  let t = lg_case(fn(p : view::View) -> Unit {
+    let _ = p.box(fn(host : view::View) -> Unit {
+      host.width(view::Live::Is(Some(480.0))).height(view::Live::Is(Some(320.0)))
+      let g = liquid_pill_group_node(host, fn(pg : view::View) -> Unit {
+        trig_ref.v = pg.lent(liquid_pill_trigger_lent)
+        liquid_popover_node(
+          pg,
+          host,
+          fn() { opened.get() },
+          fn(v : Bool) -> Unit { opened.set(v) },
+          fn() { "LeftBtn" },
+          fn(tr : view::View, _d : headless::Disclosure) -> Unit {
+            bind_pill_press(tr)
+            let _ = tr.width(view::Live::Is(Some(34.0))).height(view::Live::Is(Some(34.0)))
+          },
+          fn() { "AsymPanel" },
+          fn(c : view::View) -> Unit {
+            let _ = c.box(fn(w : view::View) -> Unit {
+              let _ = w.words(view::Live::Is("Body"), look=words_at(14.0))
+            })
+          },
+          width=180.0,
+        )
+        let _ = pg.box(fn(sp : view::View) -> Unit {
+          let _ = sp.width(view::Live::Is(Some(420.0))).height(view::Live::Is(Some(34.0)))
+        })
+      })
+      pill_ref.v = Some(g)
+    })
+  })
+  t.run_shown(springs_out)
+  let pill = match pill_ref.v { Some(v) => v; None => { debug_assert(false, "pill"); t.dispose(); return } }
+  let trig = match trig_ref.v { Some(tr) => tr; None => { debug_assert(false, "trig"); t.dispose(); return } }
+  let tree = match ui::view_tree() { Some(vt) => vt; None => { debug_assert(false, "tree"); t.dispose(); return } }
+
+  opened.set(true)
+  // Verify early open (+33ms) activates blurred GPU content_lens on the trigger pill.
+  t.frame(ms=16.6666667)
+  t.frame(ms=16.6666667)
+  let open33_lens = tree.content_lens_of(pill.id())
+  debug_assert(open33_lens.blur > 1.0 && open33_lens.alpha > 0.4, "open +33ms must blur trigger content inside lens (blur=\{open33_lens.blur}, alpha=\{open33_lens.alpha})")
+  t.run_for(430.0)
+  let open_rest_lens = tree.content_lens_of(pill.id())
+  debug_assert(open_rest_lens.blur <= 0.05, "settled open popover must turn off trigger lens")
+  opened.set(false)
+  let (_, _, rest_pw, _) = pill.placed_window_now()
+  // Sample every 1ms across t in [0ms, 220ms]:
+  // 1) Whenever `trig.morph_glass` is `None`, trigger children & lens MUST NOT emit visible blurred ghosts.
+  // 2) On the exact frame `trig.morph_glass` transitions `None -> Some`, the trigger pill's drawn rect
+  //    MUST stay strictly inside the closing droplet (`out L/R/T <= 0.5pt`), preventing any 1-frame pop.
+  // 3) Early close (`~100..175ms`) blurs trigger icons visibly inside the droplet-contained lens.
+  let mut prev_early_dx = 1.0e9
+  let mut saw_none_glass = false
+  let mut saw_emerge_transition = false
+  let mut saw_blurred_emerge = false
+  let mut prev_some = false
+  let mut ms_k = 0
+  while ms_k < 220 {
+    t.frame(ms=1.0)
+    let sh_cur = tree.ground_drawn_of(pill.id())
+    if ms_k < 100 && ms_k % 17 == 16 {
+      let cur_w = rest_pw + sh_cur.dw
+      debug_assert(
+        sh_cur.dx >= -0.5 && sh_cur.dx <= 16.0 && cur_w < rest_pw && (sh_cur.dx - prev_early_dx).abs() <= 6.0 || prev_early_dx > 1.0e8,
+        "asymmetric pill close early frames must track smoothly near clicked left button without feedback oscillation (ms=\{ms_k}, dx=\{sh_cur.dx}, prev=\{prev_early_dx}, w=\{cur_w})",
+      )
+      prev_early_dx = sh_cur.dx
+    }
+    let pill_glass = match trig.morph_glass.v {
+      Some(mg) => mg()
+      None => Some((trig.rest_glass)())
+    }
+    let is_some = pill_glass.is_some()
+    let lens = tree.content_lens_of(pill.id())
+    let child_a = match t.drawn_by_name("LeftBtn") { Some(d) => d.alpha; None => 0.0 }
+    let eff_a = if lens.blur > 0.05 { lens.alpha * child_a } else { child_a }
+    if !is_some {
+      saw_none_glass = true
+      debug_assert(
+        eff_a <= 0.01,
+        "trigger child must stay hidden while morph_glass is None (ms=\{ms_k}, lens_a=\{lens.alpha}, child_a=\{child_a}, eff_a=\{eff_a})",
+      )
+    } else {
+      if !prev_some {
+        saw_emerge_transition = true
+        let mut px = 0.0
+        let mut py = 0.0
+        let mut pw = 0.0
+        let mut ph = 0.0
+        for d in t.drawn() {
+          if d.id == pill.id() {
+            px = d.x + sh_cur.dx
+            py = d.y + sh_cur.dy
+            pw = d.w + sh_cur.dw
+            ph = d.h + sh_cur.dh
+          }
+        }
+        match t.drawn_by_name("AsymPanel", role=view::Role::Dialog) {
+          Some(dlg) => {
+            let dsh = tree.ground_drawn_of(dlg.id)
+            let dx0 = dlg.x + dsh.dx
+            let dy0 = dlg.y + dsh.dy
+            let dw0 = dlg.w + dsh.dw
+            let left_out = dx0 - px
+            let right_out = (px + pw) - (dx0 + dw0)
+            let top_out = dy0 - py
+            debug_assert(
+              left_out <= 0.5 && right_out <= 0.5 && top_out <= 0.5,
+              "trigger glass None->Some frame must stay strictly inside droplet (ms=\{ms_k}, L=\{left_out}, R=\{right_out}, T=\{top_out})",
+            )
+          }
+          None => ()
+        }
+      }
+      if lens.blur > 1.5 && lens.alpha > 0.25 {
+        saw_blurred_emerge = true
+      }
+    }
+    prev_some = is_some
+    ms_k += 1
+  }
+  debug_assert(
+    saw_none_glass && saw_emerge_transition && saw_blurred_emerge,
+    "must exercise pre-emerge, None->Some containment, and blurred emerge phases (none=\{saw_none_glass}, trans=\{saw_emerge_transition}, emerged=\{saw_blurred_emerge})",
+  )
+  // Step two 120fps warmup frames before sampling across the platter_active flip.
+  t.frame(ms=8.3333333)
+  t.frame(ms=8.3333333)
+  let mut prev_dx = tree.ground_drawn_of(pill.id()).dx
+  let mut prev_right = prev_dx + rest_pw + tree.ground_drawn_of(pill.id()).dw
+  let mut prev_delta = 0.0
+  let mut prev_r_delta = 0.0
+  let mut has_prev_delta = false
+  let mut max_pos_jump = 0.0
+  let mut max_accel_step = 0.0
+  let mut max_right_accel = 0.0
+  // Sample at 120fps across t ≈ 227..352ms spanning platter_active: true -> false (~262ms).
+  let mut step = 0
+  while step < 15 {
+    t.frame(ms=8.3333333)
+    let sh = tree.ground_drawn_of(pill.id())
+    let dx = sh.dx
+    let right = dx + rest_pw + sh.dw
+    debug_assert(
+      dx >= -1.0 && dx <= 4.0,
+      "asymmetric pill close handoff must remain anchored at clicked left button (step=\{step}, dx=\{dx})",
+    )
+    let delta = dx - prev_dx
+    let r_delta = right - prev_right
+    if delta > max_pos_jump {
+      max_pos_jump = delta
+    }
+    if has_prev_delta {
+      let accel = (delta - prev_delta).abs()
+      if accel > max_accel_step {
+        max_accel_step = accel
+      }
+      let r_accel = (r_delta - prev_r_delta).abs()
+      if r_accel > max_right_accel {
+        max_right_accel = r_accel
+      }
+    }
+    prev_delta = delta
+    prev_r_delta = r_delta
+    has_prev_delta = true
+    prev_dx = dx
+    prev_right = right
+    step += 1
+  }
+  debug_assert(
+    max_pos_jump <= 0.15 && max_accel_step <= 1.2 && max_right_accel <= 1.8,
+    "asymmetric pill close handoff must stay C1 smooth without teleport across platter_active flip (max_pos_jump=\{max_pos_jump}, max_accel_step=\{max_accel_step}, max_right_accel=\{max_right_accel})",
+  )
+  t.run_for(400.0)
+  let rest_sh = tree.ground_drawn_of(pill.id())
+  let rest_lens = tree.content_lens_of(pill.id())
+  debug_assert(rest_sh.dx.abs() <= 0.05 && rest_sh.dw.abs() <= 0.05 && rest_lens.blur <= 0.05, "pill must settle cleanly at rest with zero lens")
+  t.dispose()
+}
+
+test "lg_pill_popover_mid_close_reopen_preserves_recoil_and_velocity" {
+  ui::set_glass_solid(None)
+  ui::set_reduced_motion(None)
+  set_dark(Some(false))
+
+  // Check pre-unmount (`160ms`, `290ms`) AND post-unmount (`340ms`, `400ms`, after 300ms `layer_leave_end`) recoil handoff.
+  for close_wait_ms in [160.0, 290.0, 340.0, 400.0] {
+    let opened = signals::signal(false)
+    let pill_ref : signals::Ref[Option[view::View]] = ui::ref_new(None)
+    let t = lg_case(fn(p : view::View) -> Unit {
+      let _ = p.box(fn(host : view::View) -> Unit {
+        host.width(view::Live::Is(Some(480.0))).height(view::Live::Is(Some(320.0))).padding(view::Live::Is((40.0, 40.0, 40.0, 40.0)))
+        let g = liquid_pill_group_node(host, fn(pg : view::View) -> Unit {
+          let _ = liquid_popover_node(
+            pg,
+            host,
+            fn() { opened.get() },
+            fn(v : Bool) -> Unit { opened.set(v) },
+            fn() { "RecoilTrig" },
+            fn(tr : view::View, _d : headless::Disclosure) -> Unit {
+              bind_pill_press(tr)
+              let _ = tr.width(view::Live::Is(Some(140.0))).height(view::Live::Is(Some(34.0)))
+            },
+            fn() { "RecoilPanel" },
+            fn(c : view::View) -> Unit {
+              let _ = c.box(fn(w : view::View) -> Unit {
+                let _ = w.height(view::Live::Is(Some(120.0))).words(view::Live::Is("Body"), look=words_at(14.0))
+              })
+            },
+            width=180.0,
+          )
+        })
+        pill_ref.v = Some(g)
+      })
+    })
+    t.run_shown(springs_out)
+    let pill = match pill_ref.v { Some(v) => v; None => { debug_assert(false, "pill"); t.dispose(); return } }
+    let drawn_y = fn() -> Double {
+      for item in t.drawn() {
+        if item.id == pill.id() {
+          return item.y
+        }
+      }
+      -1000.0
+    }
+    let rest_y = drawn_y()
+    opened.set(true)
+    t.run_for(460.0)
+    opened.set(false)
+    t.run_for(close_wait_ms)
+    let pre_y = drawn_y()
+    let pre_alpha = p0_drawn_alpha(t, pill)
+    let pre_recoil = (pre_y - rest_y).abs()
+    debug_assert(pre_recoil > 1.2, "expected active trigger recoil at close_wait_ms=\{close_wait_ms} (pre_y=\{pre_y}, rest_y=\{rest_y})")
+    opened.set(true)
+    t.frame(ms=1.0)
+    let post1_y = drawn_y()
+    let post1_alpha = p0_drawn_alpha(t, pill)
+    debug_assert(
+      (post1_y - pre_y).abs() <= 0.8,
+      "reopen at close_wait_ms=\{close_wait_ms} must not snap trigger recoil at +1ms (pre_y=\{pre_y}, post1_y=\{post1_y}, rest_y=\{rest_y})",
+    )
+    if pre_alpha > 0.5 {
+      debug_assert(
+        post1_alpha > 0.7,
+        "reopen at close_wait_ms=\{close_wait_ms} must not vanish visible trigger pill in 1 frame (pre_alpha=\{pre_alpha}, post1_alpha=\{post1_alpha})",
+      )
+    }
+    t.frame(ms=8.3333333)
+    let post9_y = drawn_y()
+    debug_assert(
+      (post9_y - post1_y).abs() <= 2.5,
+      "reopen at close_wait_ms=\{close_wait_ms} must decay trigger recoil smoothly at +9ms (post1_y=\{post1_y}, post9_y=\{post9_y})",
+    )
+    t.run_for(600.0)
+    let settled_y = drawn_y()
+    debug_assert(
+      (settled_y - rest_y).abs() <= 0.05 && (pill.drawn_scale() - 1.0).abs() <= 0.002,
+      "reopened trigger must settle back to rest_y and scale=1 (settled_y=\{settled_y}, rest_y=\{rest_y}, scale=\{pill.drawn_scale()})",
+    )
+    t.dispose()
+  }
+
+  // Directly assert C1 panel height velocity continuity across mid-close reopen (kills zero-initial-velocity regressions).
+  let opened_v = signals::signal(false)
+  let tv = lg_case(fn(p : view::View) -> Unit {
+    let _ = p.box(fn(host : view::View) -> Unit {
+      host.width(view::Live::Is(Some(480.0))).height(view::Live::Is(Some(320.0))).padding(view::Live::Is((40.0, 40.0, 40.0, 40.0)))
+      let _ = liquid_pill_group_node(host, fn(pg : view::View) -> Unit {
+        let _ = liquid_popover_node(
+          pg,
+          host,
+          fn() { opened_v.get() },
+          fn(v : Bool) -> Unit { opened_v.set(v) },
+          fn() { "VelTrig" },
+          fn(tr : view::View, _d : headless::Disclosure) -> Unit {
+            bind_pill_press(tr)
+            let _ = tr.width(view::Live::Is(Some(140.0))).height(view::Live::Is(Some(34.0)))
+          },
+          fn() { "VelPanel" },
+          fn(c : view::View) -> Unit {
+            let _ = c.box(fn(w : view::View) -> Unit {
+              let _ = w.height(view::Live::Is(Some(140.0))).words(view::Live::Is("Body"), look=words_at(14.0))
+            })
+          },
+          width=180.0,
+        )
+      })
+    })
+  })
+  tv.run_shown(springs_out)
+  let tree_v = match ui::view_tree() { Some(vt) => vt; None => { debug_assert(false, "tree"); tv.dispose(); return } }
+  opened_v.set(true)
+  tv.run_for(460.0)
+  let panel_id = match tv.drawn_by_name("VelPanel", role=view::Role::Dialog) {
+    Some(d) => d.id
+    None => { debug_assert(false, "VelPanel must be mounted"); tv.dispose(); return }
+  }
+  opened_v.set(false)
+  tv.run_for(130.0)
+  let dt_s = 0.002
+  tv.frame(ms=2.0)
+  let h0 = tree_v.ground_drawn_of(panel_id).dh
+  tv.frame(ms=2.0)
+  let h1 = tree_v.ground_drawn_of(panel_id).dh
+  let pre_vel = (h1 - h0) / dt_s
+  debug_assert(pre_vel < -150.0, "expected strong closing velocity before reopen (pre_vel=\{pre_vel})")
+  opened_v.set(true)
+  tv.frame(ms=2.0)
+  let h2 = tree_v.ground_drawn_of(panel_id).dh
+  let post_vel = (h2 - h1) / dt_s
+  debug_assert(
+    post_vel < -80.0 && (post_vel - pre_vel).abs() < 220.0,
+    "reopen must preserve closing panel velocity (pre_vel=\{pre_vel}, post_vel=\{post_vel})",
+  )
+  // Sample tail across 340..750ms (spanning the old fixed 380ms cutoff) and assert the exact frame
+  // transitioning into `ground_as_laid` (dh == 0 && dx == 0) has residual <= 0.1pt (kills the old 0.5–0.7pt snap).
+  tv.run_for(340.0)
+  let mut snap_residual = 0.0
+  let mut saw_rest = false
+  let mut prev_tail_dh = tree_v.ground_drawn_of(panel_id).dh
+  let mut prev_tail_dx = tree_v.ground_drawn_of(panel_id).dx
+  let mut tail_step = 0
+  while tail_step < 50 {
+    tv.frame(ms=8.3333333)
+    let sh = tree_v.ground_drawn_of(panel_id)
+    if !saw_rest && sh.dh == 0.0 && sh.dx == 0.0 {
+      saw_rest = true
+      snap_residual = if prev_tail_dh.abs() > prev_tail_dx.abs() { prev_tail_dh.abs() } else { prev_tail_dx.abs() }
+    }
+    prev_tail_dh = sh.dh
+    prev_tail_dx = sh.dx
+    tail_step += 1
+  }
+  debug_assert(
+    saw_rest && snap_residual <= 0.10,
+    "reopened panel cutoff into ground_as_laid must have residual <= 0.10pt (saw_rest=\{saw_rest}, snap_residual=\{snap_residual})",
+  )
+  tv.dispose()
+}
+
+test "lg_pill_popover_double_reversal_and_reopen_lens_alpha_continuity" {
+  ui::set_glass_solid(None)
+  ui::set_reduced_motion(None)
+  set_dark(Some(false))
+
+  // 1. Double reversal (open 460ms -> close 200ms -> reopen 20ms -> close again):
+  // `start_close` must not drop an active `reopen_blend` residual and jump panel height by ~10pt in 1ms.
+  let opened_d = signals::signal(false)
+  let td = lg_case(fn(p : view::View) -> Unit {
+    let _ = p.box(fn(host : view::View) -> Unit {
+      host.width(view::Live::Is(Some(480.0))).height(view::Live::Is(Some(320.0))).padding(view::Live::Is((40.0, 40.0, 40.0, 40.0)))
+      let _ = liquid_pill_group_node(host, fn(pg : view::View) -> Unit {
+        let _ = liquid_popover_node(
+          pg,
+          host,
+          fn() { opened_d.get() },
+          fn(v : Bool) -> Unit { opened_d.set(v) },
+          fn() { "DblTrig" },
+          fn(tr : view::View, _d : headless::Disclosure) -> Unit {
+            bind_pill_press(tr)
+            let _ = tr.width(view::Live::Is(Some(140.0))).height(view::Live::Is(Some(34.0)))
+          },
+          fn() { "DblPanel" },
+          fn(c : view::View) -> Unit {
+            let _ = c.box(fn(w : view::View) -> Unit {
+              let _ = w.height(view::Live::Is(Some(140.0))).words(view::Live::Is("Body"), look=words_at(14.0))
+            })
+          },
+          width=180.0,
+        )
+      })
+    })
+  })
+  td.run_shown(springs_out)
+  let tree_d = match ui::view_tree() { Some(vt) => vt; None => { debug_assert(false, "tree"); td.dispose(); return } }
+  opened_d.set(true)
+  td.run_for(460.0)
+  let dbl_id = match td.drawn_by_name("DblPanel", role=view::Role::Dialog) {
+    Some(d) => d.id
+    None => { debug_assert(false, "DblPanel must be mounted"); td.dispose(); return }
+  }
+  opened_d.set(false)
+  td.run_for(200.0)
+  opened_d.set(true)
+  td.run_for(20.0)
+  opened_d.set(false)
+  let mut prev_dh = tree_d.ground_drawn_of(dbl_id).dh
+  let mut max_step = 0.0
+  let mut max_ms = 0
+  let mut k = 0
+  // Sweep at 1ms steps until the panel leaves the draw tree: must stay C^1 continuous and finish promptly.
+  let mut left_ms = -1
+  while k < 380 {
+    td.frame(ms=1.0)
+    if td.drawn_by_name("DblPanel", role=view::Role::Dialog).is_none() {
+      left_ms = k + 1
+      break
+    }
+    let next_dh = tree_d.ground_drawn_of(dbl_id).dh
+    let step = (next_dh - prev_dh).abs()
+    if step > max_step {
+      max_step = step
+      max_ms = k + 1
+    }
+    prev_dh = next_dh
+    k += 1
+  }
+  debug_assert(max_step <= 3.5, "double reversal (close 200ms) panel dh must not snap (max_step=\{max_step} at \{max_ms}ms)")
+  debug_assert(left_ms > 0 && left_ms <= 260, "double reversal (close 200ms) must finish closing promptly (left_ms=\{left_ms})")
+  td.dispose()
+
+  // 1b. Nearly-expanded double reversal (open 460ms -> close 20ms -> reopen 20ms -> close again):
+  // must immediately respond to the second close (no ~280ms freeze), shrink visibly by +100ms,
+  // stay continuous at 1ms steps, and leave the draw tree by <= 340ms.
+  let opened_r = signals::signal(false)
+  let tr_case = lg_case(fn(p : view::View) -> Unit {
+    let _ = p.box(fn(host : view::View) -> Unit {
+      host.width(view::Live::Is(Some(480.0))).height(view::Live::Is(Some(320.0))).padding(view::Live::Is((40.0, 40.0, 40.0, 40.0)))
+      let _ = liquid_pill_group_node(host, fn(pg : view::View) -> Unit {
+        let _ = liquid_popover_node(
+          pg,
+          host,
+          fn() { opened_r.get() },
+          fn(v : Bool) -> Unit { opened_r.set(v) },
+          fn() { "RecloseTrig" },
+          fn(tr : view::View, _d : headless::Disclosure) -> Unit {
+            bind_pill_press(tr)
+            let _ = tr.width(view::Live::Is(Some(140.0))).height(view::Live::Is(Some(34.0)))
+          },
+          fn() { "ReclosePanel" },
+          fn(c : view::View) -> Unit {
+            let _ = c.box(fn(w : view::View) -> Unit {
+              let _ = w.height(view::Live::Is(Some(140.0))).words(view::Live::Is("Body"), look=words_at(14.0))
+            })
+          },
+          width=180.0,
+        )
+      })
+    })
+  })
+  tr_case.run_shown(springs_out)
+  let tree_r = match ui::view_tree() { Some(vt) => vt; None => { debug_assert(false, "tree"); tr_case.dispose(); return } }
+  opened_r.set(true)
+  tr_case.run_for(460.0)
+  let rec_id = match tr_case.drawn_by_name("ReclosePanel", role=view::Role::Dialog) {
+    Some(d) => d.id
+    None => { debug_assert(false, "ReclosePanel must be mounted"); tr_case.dispose(); return }
+  }
+  let dh_open = tree_r.ground_drawn_of(rec_id).dh
+  opened_r.set(false)
+  tr_case.run_for(20.0)
+  let dh_c20 = tree_r.ground_drawn_of(rec_id).dh
+  opened_r.set(true)
+  tr_case.run_for(20.0)
+  let dh_r20 = tree_r.ground_drawn_of(rec_id).dh
+  opened_r.set(false)
+  let before_rec = tree_r.ground_drawn_of(rec_id).dh
+  let mut prev_rec = before_rec
+  let mut max_rec_step = 0.0
+  let mut max_rec_ms = 0
+  let mut at100_rec = before_rec
+  let mut left_rec_ms = -1
+  let mut rk = 0
+  while rk < 360 {
+    tr_case.frame(ms=1.0)
+    if tr_case.drawn_by_name("ReclosePanel", role=view::Role::Dialog).is_none() {
+      left_rec_ms = rk + 1
+      break
+    }
+    let next_dh = tree_r.ground_drawn_of(rec_id).dh
+    let step = (next_dh - prev_rec).abs()
+    if step > max_rec_step {
+      max_rec_step = step
+      max_rec_ms = rk + 1
+    }
+    if rk + 1 == 100 {
+      at100_rec = next_dh
+    }
+    prev_rec = next_dh
+    rk += 1
+  }
+  debug_assert(
+    at100_rec < before_rec - 20.0,
+    "reclose +100ms must shrink responsively (dh_open=\{dh_open}, dh_c20=\{dh_c20}, dh_r20=\{dh_r20}, before=\{before_rec}, at100=\{at100_rec}, left=\{left_rec_ms}, max=\{max_rec_step}@\{max_rec_ms}ms)",
+  )
+  debug_assert(max_rec_step <= 3.5, "reclose (close 20ms) panel dh must stay continuous (max_step=\{max_rec_step} at \{max_rec_ms}ms)")
+  debug_assert(left_rec_ms > 0 && left_rec_ms <= 340, "reclose (close 20ms) must leave draw tree by <= 340ms (left_ms=\{left_rec_ms})")
+  tr_case.dispose()
+
+  // 2. Mid-close reopen at 100ms must preserve content opacity/blur continuity (no 1ms flash from 6% -> 43%).
+  let body_ref : signals::Ref[Option[view::View]] = ui::ref_new(None)
+  let opened_a = signals::signal(false)
+  let ta = lg_case(fn(p : view::View) -> Unit {
+    let _ = p.box(fn(host : view::View) -> Unit {
+      host.width(view::Live::Is(Some(480.0))).height(view::Live::Is(Some(320.0))).padding(view::Live::Is((40.0, 40.0, 40.0, 40.0)))
+      let _ = liquid_pill_group_node(host, fn(pg : view::View) -> Unit {
+        let _ = liquid_popover_node(
+          pg,
+          host,
+          fn() { opened_a.get() },
+          fn(v : Bool) -> Unit { opened_a.set(v) },
+          fn() { "AlphaTrig" },
+          fn(tr : view::View, _d : headless::Disclosure) -> Unit {
+            bind_pill_press(tr)
+            let _ = tr.width(view::Live::Is(Some(140.0))).height(view::Live::Is(Some(34.0)))
+          },
+          fn() { "AlphaPanel" },
+          fn(c : view::View) -> Unit {
+            let _ = c.box(fn(w : view::View) -> Unit {
+              body_ref.v = Some(w)
+              let _ = w.height(view::Live::Is(Some(140.0))).words(view::Live::Is("Body"), look=words_at(14.0))
+            })
+          },
+          width=180.0,
+        )
+      })
+    })
+  })
+  ta.run_shown(springs_out)
+  let tree_a = match ui::view_tree() { Some(vt) => vt; None => { debug_assert(false, "tree"); ta.dispose(); return } }
+  opened_a.set(true)
+  ta.run_for(460.0)
+  let alpha_id = match ta.drawn_by_name("AlphaPanel", role=view::Role::Dialog) {
+    Some(d) => d.id
+    None => { debug_assert(false, "AlphaPanel must be mounted"); ta.dispose(); return }
+  }
+  let body = match body_ref.v { Some(v) => v; None => { debug_assert(false, "body"); ta.dispose(); return } }
+  let eff_alpha = fn() -> Double {
+    let a = p0_drawn_alpha(ta, body)
+    let l = tree_a.content_lens_of(alpha_id)
+    if l.blur > 0.05 { a * l.alpha } else { a }
+  }
+  opened_a.set(false)
+  ta.run_for(100.0)
+  let before_a = eff_alpha()
+  opened_a.set(true)
+  ta.frame(ms=1.0)
+  let after_a = eff_alpha()
+  debug_assert(
+    (after_a - before_a).abs() <= 0.05,
+    "100ms reopen +1ms effective Body alpha must stay continuous (before=\{before_a}, after=\{after_a})",
+  )
+  ta.dispose()
+
+  // 3. Post-unmount trigger pill width restore after double and repeated mid-close reversals
+  // must settle smoothly to resting pill width before `restore_trig` clears overlays (no late snap).
+  let check_pill_tail = fn(holds : Array[Double], delta : Double) -> Unit {
+    let pill_ref : signals::Ref[Option[view::View]] = ui::ref_new(None)
+    let opened_p = signals::signal(false)
+    let tp = lg_case(fn(p : view::View) -> Unit {
+      let _ = p.box(fn(host : view::View) -> Unit {
+        host.width(view::Live::Is(Some(480.0))).height(view::Live::Is(Some(320.0))).padding(view::Live::Is((40.0, 40.0, 40.0, 40.0)))
+        let pgview = liquid_pill_group_node(host, fn(pg : view::View) -> Unit {
+          let _ = liquid_popover_node(
+            pg,
+            host,
+            fn() { opened_p.get() },
+            fn(v : Bool) -> Unit { opened_p.set(v) },
+            fn() { "TailTrig" },
+            fn(tr : view::View, _d : headless::Disclosure) -> Unit {
+              bind_pill_press(tr)
+              let _ = tr.width(view::Live::Is(Some(140.0))).height(view::Live::Is(Some(34.0)))
+            },
+            fn() { "TailPanel" },
+            fn(c : view::View) -> Unit {
+              let _ = c.box(fn(w : view::View) -> Unit {
+                let _ = w.height(view::Live::Is(Some(140.0))).words(view::Live::Is("Body"), look=words_at(14.0))
+              })
+            },
+            width=180.0,
+          )
+        })
+        pgview.width(view::Live::Is(Some(144.0)))
+        pill_ref.v = Some(pgview)
+      })
+    })
+    tp.run_shown(springs_out)
+    let tree_p = match ui::view_tree() { Some(vt) => vt; None => { debug_assert(false, "tree"); tp.dispose(); return } }
+    opened_p.set(true)
+    tp.run_for(460.0)
+    let pill = match pill_ref.v { Some(v) => v; None => { debug_assert(false, "missing pill"); tp.dispose(); return } }
+    let pill_metrics = fn() -> (Double, Double) {
+      let shape = tree_p.ground_drawn_of(pill.id())
+      for item in tp.drawn() {
+        if item.id == pill.id() {
+          return (item.w + shape.dw, item.alpha)
+        }
+      }
+      (0.0, 0.0)
+    }
+    let mut is_open = true
+    for hold in holds {
+      is_open = !is_open
+      opened_p.set(is_open)
+      tp.run_for(hold)
+    }
+    opened_p.set(false)
+    let mut peak = 0.0
+    let mut at = 0.0
+    let mut before = 0.0
+    let mut after = 0.0
+    let mut prev = pill_metrics()
+    let mut elapsed = 0.0
+    while elapsed < 1050.0 {
+      tp.frame(ms=delta)
+      elapsed += delta
+      let next = pill_metrics()
+      if elapsed >= 320.0 && tp.drawn_by_name("TailPanel", role=view::Role::Dialog).is_none() && prev.1 >= 0.95 && next.1 >= 0.95 {
+        let diff = (next.0 - prev.0).abs()
+        if diff > peak {
+          peak = diff
+          at = elapsed
+          before = prev.0
+          after = next.0
+        }
+      }
+      prev = next
+    }
+    tp.assert_idle()
+    tp.dispose()
+    debug_assert(peak < 3.0, "late visible pill width step \{before} -> \{after} (delta=\{delta}ms) at \{at}ms")
+  }
+  check_pill_tail([200.0, 20.0], 1.0)
+  check_pill_tail([200.0, 20.0], 1000.0 / 60.0)
+  check_pill_tail([200.0, 20.0, 20.0, 20.0, 20.0, 20.0], 1.0)
+  check_pill_tail([200.0, 20.0, 20.0, 20.0, 20.0, 20.0], 1000.0 / 60.0)
+}
+
+test "lg_pill_popover_reopen_timing_sweep_smooth_without_endpoint_stop" {
+  ui::set_glass_solid(None)
+  ui::set_reduced_motion(None)
+  set_dark(Some(false))
+
+  // Covers Opus review sweep timings across both symmetric and asymmetric pills:
+  // 25/75/120/220/240ms (critically-damped C^infty decay with zero endpoint acceleration stop)
+  // and 290/340/400ms (pre- and post-unmount trigger recoil handoff).
+  for asymmetric in [false, true] {
+    for close_wait_ms in [25.0, 35.0, 75.0, 120.0, 140.0, 160.0, 220.0, 240.0, 290.0, 340.0, 400.0] {
+      let opened = signals::signal(false)
+      let t = lg_case(fn(p : view::View) -> Unit {
+        let _ = p.box(fn(host : view::View) -> Unit {
+          host.width(view::Live::Is(Some(480.0))).height(view::Live::Is(Some(320.0))).padding(view::Live::Is((40.0, 40.0, 40.0, 40.0)))
+          let _ = liquid_pill_group_node(host, fn(pg : view::View) -> Unit {
+            liquid_popover_node(
+              pg,
+              host,
+              fn() { opened.get() },
+              fn(v : Bool) -> Unit { opened.set(v) },
+              fn() { "SweepTrig" },
+              fn(tr : view::View, _d : headless::Disclosure) -> Unit {
+                bind_pill_press(tr)
+                let _ = tr.width(view::Live::Is(Some(if asymmetric { 34.0 } else { 140.0 }))).height(view::Live::Is(Some(34.0)))
+              },
+              fn() { "SweepPanel" },
+              fn(c : view::View) -> Unit {
+                let _ = c.box(fn(w : view::View) -> Unit {
+                  let _ = w.height(view::Live::Is(Some(100.0))).words(view::Live::Is("Body"), look=words_at(14.0))
+                })
+              },
+              width=180.0,
+            )
+            if asymmetric {
+              let _ = pg.box(fn(sp : view::View) -> Unit {
+                let _ = sp.width(view::Live::Is(Some(360.0))).height(view::Live::Is(Some(34.0)))
+              })
+            }
+          })
+        })
+      })
+      t.run_shown(springs_out)
+      opened.set(true)
+      t.run_for(460.0)
+      opened.set(false)
+      t.run_for(close_wait_ms)
+      opened.set(true)
+      t.run_for(750.0)
+      debug_assert(
+        t.drawn_by_name("SweepPanel", role=view::Role::Dialog).is_some(),
+        "reopened sweep panel must settle open (asymmetric=\{asymmetric}, close_wait_ms=\{close_wait_ms})",
+      )
+      t.dispose()
+    }
+  }
+}
+
+test "lg_pill_popover_mid_close_reopen_body_position_continuous_1ms" {
+  ui::set_glass_solid(None)
+  ui::set_reduced_motion(None)
+  set_dark(Some(false))
+
+  // Regression for mid-close reopen while trigger pill has active recoil (`morph_overlay` offset/scale):
+  // across symmetric & asymmetric trigger/panel sizes (including early 35ms and mid-close 130-250ms),
+  // reopening must never shift `v.beside(op)` or cause a 1-frame jump in panel content `Body` coordinates.
+  for asymmetric in [false, true] {
+    let waits = if asymmetric { [35.0, 140.0] } else { [35.0, 130.0, 140.0, 200.0, 250.0] }
+    for close_wait_ms in waits {
+      let trig_w = if asymmetric { 96.0 } else { 140.0 }
+      let trig_h = if asymmetric { 30.0 } else { 34.0 }
+      let panel_w = if asymmetric { 236.0 } else { 180.0 }
+      let body_h = if asymmetric { 190.0 } else { 140.0 }
+      let opened = signals::signal(false)
+      let body_ref : signals::Ref[Option[view::View]] = ui::ref_new(None)
+      let t = lg_case(fn(p : view::View) -> Unit {
+        let _ = p.box(fn(host : view::View) -> Unit {
+          host.width(view::Live::Is(Some(480.0))).height(view::Live::Is(Some(320.0))).padding(view::Live::Is((40.0, 40.0, 40.0, 40.0)))
+          let _ = liquid_pill_group_node(host, fn(pg : view::View) -> Unit {
+            let _ = liquid_popover_node(
+              pg,
+              host,
+              fn() { opened.get() },
+              fn(v : Bool) -> Unit { opened.set(v) },
+              fn() { "VelTrig" },
+              fn(tr : view::View, _d : headless::Disclosure) -> Unit {
+                bind_pill_press(tr)
+                let _ = tr.width(view::Live::Is(Some(trig_w))).height(view::Live::Is(Some(trig_h)))
+              },
+              fn() { "VelPanel" },
+              fn(c : view::View) -> Unit {
+                let _ = c.box(fn(w : view::View) -> Unit {
+                  w.height(view::Live::Is(Some(body_h))).words(view::Live::Is("Body"), look=words_at(14.0))
+                  body_ref.v = Some(w)
+                })
+              },
+              width=panel_w,
+            )
+          })
+        })
+      })
+      t.run_shown(springs_out)
+      opened.set(true)
+      t.run_for(460.0)
+      let body = match body_ref.v { Some(v) => v; None => { debug_assert(false, "missing Body"); t.dispose(); return } }
+      let body_xy = fn() -> Option[(Double, Double)] {
+        for item in t.drawn() {
+          if item.id == body.id() {
+            return Some((item.x, item.y))
+          }
+        }
+        None
+      }
+      opened.set(false)
+      t.run_for(close_wait_ms)
+      t.frame(ms=1.0)
+      let pre = match body_xy() { Some(p) => p; None => { debug_assert(false, "Body missing before reopen"); t.dispose(); return } }
+      opened.set(true)
+      let mut prev_x = pre.0
+      let mut prev_y = pre.1
+      let mut step = 0
+      while step < 8 {
+        t.frame(ms=1.0)
+        match body_xy() {
+          Some((cx, cy)) => {
+            let dx = (cx - prev_x).abs()
+            let dy = (cy - prev_y).abs()
+            debug_assert(
+              dx <= 1.5 && dy <= 1.5,
+              "Body jumped on 1ms reopen step=\{step} at asymmetric=\{asymmetric} close_wait_ms=\{close_wait_ms}: prev=(\{prev_x}, \{prev_y}) cur=(\{cx}, \{cy})",
+            )
+            prev_x = cx
+            prev_y = cy
+          }
+          None => debug_assert(false, "Body disappeared on reopen step=\{step}")
+        }
+        step += 1
+      }
+      t.dispose()
+    }
+  }
+}
+
+test "lg_pill_popover_post_unmount_reopen_retracts_wide_trigger_toward_button" {
+  ui::set_glass_solid(None)
+  ui::set_reduced_motion(None)
+  set_dark(Some(false))
+
+  // Regression for Opus R4 P1-2: reopening an asymmetric 400pt wide pill in the `blend_panel=false`
+  // post-unmount recoil window (320ms / 420ms after close) must retract the trigger pill at native
+  // `omega=52` speed toward the tapped left button without hitting a `wp=1.0` splash-wall jump.
+  let measure_cutoff = fn(close_wait_ms : Option[Double]) -> (Double, Double) {
+    let opened = signals::signal(false)
+    let pill_ref : signals::Ref[Option[view::View]] = ui::ref_new(None)
+    let t = lg_case(fn(p : view::View) -> Unit {
+      let _ = p.box(fn(host : view::View) -> Unit {
+        host.width(view::Live::Is(Some(520.0))).height(view::Live::Is(Some(320.0))).padding(view::Live::Is((40.0, 40.0, 40.0, 40.0)))
+        let g = liquid_pill_group_node(host, fn(pg : view::View) -> Unit {
+          liquid_popover_node(
+            pg,
+            host,
+            fn() { opened.get() },
+            fn(v : Bool) -> Unit { opened.set(v) },
+            fn() { "LeftBtn" },
+            fn(tr : view::View, _d : headless::Disclosure) -> Unit {
+              bind_pill_press(tr)
+              let _ = tr.width(view::Live::Is(Some(34.0))).height(view::Live::Is(Some(34.0)))
+            },
+            fn() { "WidePanel" },
+            fn(c : view::View) -> Unit {
+              let _ = c.box(fn(w : view::View) -> Unit {
+                let _ = w.height(view::Live::Is(Some(120.0))).words(view::Live::Is("Body"), look=words_at(14.0))
+              })
+            },
+            width=180.0,
+          )
+          let _ = pg.box(fn(sp : view::View) -> Unit {
+            let _ = sp.width(view::Live::Is(Some(360.0))).height(view::Live::Is(Some(34.0)))
+          })
+        })
+        pill_ref.v = Some(g)
+      })
+    })
+    t.run_shown(springs_out)
+    let pill = match pill_ref.v { Some(v) => v; None => { debug_assert(false, "pill"); t.dispose(); return (0.0, 0.0) } }
+    let tree = match ui::view_tree() { Some(vt) => vt; None => { debug_assert(false, "tree"); t.dispose(); return (0.0, 0.0) } }
+    let (_, _, rest_pw, _) = pill.placed_window_now()
+    match close_wait_ms {
+      Some(wait_ms) => {
+        opened.set(true)
+        t.run_for(460.0)
+        opened.set(false)
+        t.run_for(wait_ms)
+      }
+      None => ()
+    }
+    let pre_dx = tree.ground_drawn_of(pill.id()).dx
+    opened.set(true)
+    let mut last_vis_w = rest_pw
+    let mut last_vis_cx = rest_pw * 0.5
+    let mut step = 0
+    while step < 12 {
+      t.frame(ms=4.0)
+      let a = p0_drawn_alpha(t, pill)
+      let sh = tree.ground_drawn_of(pill.id())
+      if step == 0 && close_wait_ms.is_some() {
+        // Guards C1 `center_diff` continuity across the `wp=1.0` horizontal splash (kills +3pt left-edge wall jump).
+        debug_assert(
+          (sh.dx - pre_dx).abs() <= 0.8,
+          "post-unmount reopen at +4ms must not jump trigger left edge across splash (pre_dx=\{pre_dx}, post_dx=\{sh.dx})",
+        )
+      }
+      let cw = rest_pw + sh.dw
+      let cx = sh.dx + cw * 0.5
+      if a > 0.5 {
+        last_vis_w = cw
+        last_vis_cx = cx
+      } else {
+        break
+      }
+      step += 1
+    }
+    t.dispose()
+    (last_vis_w, last_vis_cx)
+  }
+
+  let (norm_w, norm_cx) = measure_cutoff(None)
+  for wait_ms in [320.0, 420.0] {
+    let (re_w, re_cx) = measure_cutoff(Some(wait_ms))
+    debug_assert(
+      re_w <= norm_w + 20.0,
+      "post-unmount reopen at \{wait_ms}ms must retract trigger width like normal open (re_w=\{re_w}, norm_w=\{norm_w})",
+    )
+    debug_assert(
+      (re_cx - norm_cx).abs() <= 15.0,
+      "post-unmount reopen at \{wait_ms}ms must contract toward tapped left button (re_cx=\{re_cx}, norm_cx=\{norm_cx})",
+    )
+  }
+}
+
+test "lg_pill_popover_close_emerge_zero_pop_across_pill_widths" {
+  // Regression test across narrow (84pt), 3-button (132pt), and wide (194pt) pills:
+  // on the exact 1ms frame `trig.morph_glass` transitions `None -> Some`, the trigger pill's
+  // drawn rect must stay strictly inside the closing droplet (`L/R/T protrusion <= 0.5pt`).
+  for cfg in [(40.0, 200.0), (88.0, 250.0), (150.0, 250.0)] {
+    let (side_w, menu_w) = cfg
+    ui::set_glass_solid(None)
+    ui::set_reduced_motion(None)
+    set_dark(Some(false))
+    let opened = signals::signal(false)
+    let pill_ref : signals::Ref[Option[view::View]] = ui::ref_new(None)
+    let trig_ref : signals::Ref[Option[PillTriggerScope]] = ui::ref_new(None)
+    let t = lg_case(fn(p : view::View) -> Unit {
+      let _ = p.box(fn(host : view::View) -> Unit {
+        host
+        .width(view::Live::Is(Some(480.0)))
+        .height(view::Live::Is(Some(400.0)))
+        .padding(view::Live::Is((16.0, 16.0, 16.0, 16.0)))
+        let _ = host.box(fn(hdr : view::View) -> Unit {
+          hdr.row(view::Live::Is(true)).width(view::Live::Is(Some(440.0)))
+          let g = liquid_pill_group_node(hdr, fn(pg : view::View) -> Unit {
+            trig_ref.v = pg.lent(liquid_pill_trigger_lent)
+            liquid_popover_node(
+              pg,
+              host,
+              fn() { opened.get() },
+              fn(v : Bool) -> Unit { opened.set(v) },
+              fn() { "LeftBtn" },
+              fn(tr : view::View, _d : headless::Disclosure) -> Unit {
+                bind_pill_press(tr)
+                let _ = tr.width(view::Live::Is(Some(44.0))).height(view::Live::Is(Some(44.0)))
+              },
+              fn() { "ProbePanel" },
+              fn(c : view::View) -> Unit {
+                let _ = c.box(fn(w : view::View) -> Unit {
+                  let _ = w.height(view::Live::Is(Some(140.0))).words(view::Live::Is("Body"), look=words_at(14.0))
+                })
+              },
+              width=menu_w,
+            )
+            let _ = pg.box(fn(sp : view::View) -> Unit {
+              bind_pill_press(sp)
+              let _ = sp.width(view::Live::Is(Some(side_w))).height(view::Live::Is(Some(44.0)))
+            })
+          })
+          pill_ref.v = Some(g)
+        })
+      })
+    })
+    t.run_for(400.0)
+    let pill = match pill_ref.v { Some(v) => v; None => { debug_assert(false, "pill"); t.dispose(); return } }
+    let trig = match trig_ref.v { Some(tr) => tr; None => { debug_assert(false, "trig"); t.dispose(); return } }
+    let tree = match ui::view_tree() { Some(vt) => vt; None => { debug_assert(false, "tree"); t.dispose(); return } }
+    opened.set(true)
+    t.run_for(700.0)
+    opened.set(false)
+    let mut prev_some = false
+    let mut saw_trans = false
+    let mut ms = 0
+    while ms < 320 {
+      t.frame(ms=1.0)
+      let g = match trig.morph_glass.v { Some(mg) => mg(); None => Some((trig.rest_glass)()) }
+      let is_some = g.is_some()
+      if is_some && !prev_some {
+        saw_trans = true
+        let mut px = 0.0
+        let mut py = 0.0
+        let mut pw = 0.0
+        let mut ph = 0.0
+        for d in t.drawn() {
+          if d.id == pill.id() {
+            let sh = tree.ground_drawn_of(pill.id())
+            px = d.x + sh.dx
+            py = d.y + sh.dy
+            pw = d.w + sh.dw
+            ph = d.h + sh.dh
+          }
+        }
+        match t.drawn_by_name("ProbePanel", role=view::Role::Dialog) {
+          Some(dlg) => {
+            let sh = tree.ground_drawn_of(dlg.id)
+            let dx0 = dlg.x + sh.dx
+            let dy0 = dlg.y + sh.dy
+            let dw0 = dlg.w + sh.dw
+            let left_out = dx0 - px
+            let right_out = (px + pw) - (dx0 + dw0)
+            let top_out = dy0 - py
+            debug_assert(
+              left_out <= 0.5 && right_out <= 0.5 && top_out <= 0.5,
+              "side=\{side_w} menu=\{menu_w} t=\{ms + 1}ms None->Some pop (L=\{left_out}, R=\{right_out}, T=\{top_out})",
+            )
+          }
+          None => ()
+        }
+      }
+      prev_some = is_some
+      ms += 1
+    }
+    debug_assert(saw_trans, "side=\{side_w} must observe None->Some transition during close")
+    t.dispose()
+  }
+}
+
+test "lg_popover_morph_foreground_content_lens_refraction_open_close_and_zero_at_rest" {
+  let pill_ref : signals::Ref[Option[view::View]] = ui::ref_new(None)
+  let opened = signals::signal(false)
+  let t = lg_case(fn(p : view::View) -> Unit {
+    let _ = p.box(fn(host : view::View) -> Unit {
+      host.width(view::Live::Is(Some(420.0))).height(view::Live::Is(Some(320.0))).padding(view::Live::Is((24.0, 24.0, 24.0, 24.0)))
+      let g = liquid_pill_group_node(host, fn(pg : view::View) -> Unit {
+        let _ = liquid_popover_node(
+          pg,
+          host,
+          fn() { opened.get() },
+          fn(v : Bool) -> Unit { opened.set(v) },
+          fn() { "ViewOptions" },
+          fn(tr : view::View, _d : headless::Disclosure) -> Unit {
+            bind_pill_press(tr)
+            let _ = tr.width(view::Live::Is(Some(118.0))).height(view::Live::Is(Some(36.0)))
+          },
+          fn() { "LensPanel" },
+          fn(body : view::View) -> Unit {
+            let _ = body.height(view::Live::Is(Some(140.0))).words(view::Live::Is("Auto Layout"), look=view::words_plain)
+          },
+          width=200.0,
+        )
+      })
+      pill_ref.v = Some(g)
+    })
+  })
+  t.run_shown(springs_out)
+  let pill = match pill_ref.v { Some(v) => v; None => { debug_assert(false, "pill"); t.dispose(); return } }
+  let tree = match ui::view_tree() { Some(vt) => vt; None => { debug_assert(false, "tree"); t.dispose(); return } }
+
+  // 1. Open +33ms: trigger pill has bounded non-folding foreground rim refraction (`<= 5pt` on `12pt` bezel)
+  opened.set(true)
+  t.frame(ms=16.6666667)
+  t.frame(ms=16.6666667)
+  let trig33 = tree.content_lens_of(pill.id())
+  debug_assert(
+    trig33.refraction > 1.0 && trig33.refraction <= 5.0 && trig33.bezel <= 14.0 && trig33.blur > 0.8,
+    "open +33ms trigger must apply bounded foreground rim refraction (refr=\{trig33.refraction}, bezel=\{trig33.bezel}, blur=\{trig33.blur})",
+  )
+
+  // 2. Open +217ms: menu panel keeps narrow `14pt` outer-bezel wrap (`<= 8pt` refraction) and soft optical bloom
+  t.run_for(183.3333333)
+  let panel_id = match t.drawn_by_name("LensPanel", role=view::Role::Dialog) {
+    Some(d) => d.id
+    None => { debug_assert(false, "LensPanel must be visible at +217ms"); t.dispose(); return }
+  }
+  let menu217 = tree.content_lens_of(panel_id)
+  debug_assert(
+    menu217.refraction > 1.0 && menu217.refraction <= 8.0 && menu217.bezel <= 16.0 && menu217.blur >= 0.4,
+    "open +217ms menu must keep bounded outer-bezel refraction and soft bloom (refr=\{menu217.refraction}, bezel=\{menu217.bezel}, blur=\{menu217.blur})",
+  )
+
+  // 3. Settled open (+430ms total): both menu and trigger return ContentLens::none() (zero GPU overhead at rest)
+  t.run_for(220.0)
+  let menu_rest = tree.content_lens_of(panel_id)
+  let trig_rest = tree.content_lens_of(pill.id())
+  debug_assert(
+    menu_rest.blur == 0.0 && menu_rest.refraction == 0.0 && trig_rest.blur == 0.0 && trig_rest.refraction == 0.0,
+    "settled open popover must disable both menu and trigger content_lens (menu=\{menu_rest.blur}/\{menu_rest.refraction}, trig=\{trig_rest.blur}/\{trig_rest.refraction})",
+  )
+
+  // 4. Close +50ms: menu applies bounded bezel refraction; +167ms submerged trigger suppresses inner-circle rim;
+  //    +233ms unfolding trigger wraps emerging content cleanly; +450ms returns ContentLens::none().
+  opened.set(false)
+  t.run_for(50.0)
+  let menu_c50 = tree.content_lens_of(panel_id)
+  debug_assert(
+    menu_c50.refraction > 1.0 && menu_c50.refraction <= 8.0 && menu_c50.bezel <= 16.0,
+    "close +50ms menu must refract gently into closing droplet (refr=\{menu_c50.refraction}, bezel=\{menu_c50.bezel})",
+  )
+  t.run_for(117.0)
+  let trig_c167 = tree.content_lens_of(pill.id())
+  debug_assert(
+    trig_c167.blur > 2.0 && trig_c167.refraction <= 1.0,
+    "close +167ms submerged trigger must blur without fake inner-circle refraction (blur=\{trig_c167.blur}, refr=\{trig_c167.refraction})",
+  )
+  t.run_for(66.0)
+  let trig_c233 = tree.content_lens_of(pill.id())
+  debug_assert(
+    trig_c233.refraction > 1.5 && trig_c233.refraction <= 5.0 && trig_c233.bezel <= 14.0,
+    "close +233ms unfolding trigger must refract emerging icons along capsule rim (refr=\{trig_c233.refraction}, bezel=\{trig_c233.bezel})",
+  )
+  t.run_for(300.0)
+  let trig_end = tree.content_lens_of(pill.id())
+  debug_assert(
+    trig_end.blur == 0.0 && trig_end.refraction == 0.0,
+    "settled closed trigger must return ContentLens::none() (blur=\{trig_end.blur}, refr=\{trig_end.refraction})",
+  )
+
+  // 5. Multi-FPS zero-at-rest check (120fps & 24fps): open + close settle cleanly with ContentLens::none().
+  for step_ms in [8.3333333, 41.6666667] {
+    opened.set(true)
+    let mut elapsed = 0.0
+    while elapsed < 450.0 {
+      t.frame(ms=step_ms)
+      elapsed += step_ms
+    }
+    let pid2 = match t.drawn_by_name("LensPanel", role=view::Role::Dialog) {
+      Some(d) => d.id
+      None => { debug_assert(false, "LensPanel visible at step=\{step_ms}"); t.dispose(); return }
+    }
+    let mr2 = tree.content_lens_of(pid2)
+    let tr2 = tree.content_lens_of(pill.id())
+    debug_assert(
+      mr2.blur == 0.0 && mr2.refraction == 0.0 && tr2.blur == 0.0 && tr2.refraction == 0.0,
+      "settled open must disable content_lens at step=\{step_ms}",
+    )
+    opened.set(false)
+    elapsed = 0.0
+    while elapsed < 650.0 {
+      t.frame(ms=step_ms)
+      elapsed += step_ms
+    }
+    let te2 = tree.content_lens_of(pill.id())
+    debug_assert(
+      te2.blur == 0.0 && te2.refraction == 0.0,
+      "settled closed must disable content_lens at step=\{step_ms}",
+    )
+  }
+  t.dispose()
+}

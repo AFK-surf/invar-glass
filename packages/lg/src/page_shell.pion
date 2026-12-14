@@ -1,0 +1,697 @@
+// Apple iOS 26/27 & macOS Tahoe full-height scroll-under page shell (`page_shell_node`),
+// responsive two-column `NavigationSplitView` (`split_shell_node`), and floating single-layer
+// adaptive Liquid Glass message composer (`composer_bar_node`).
+//
+// Core architectural invariant:
+// - The Content Layer uses a single full-height `ui::scroll_box` (100% height) over a clean solid
+//   Apple canvas (`surface().canvas` or `surface().grouped_bg`) with automatic top/bottom content
+//   insets so scrolled content passes directly underneath floating Liquid Glass top/bottom islands,
+//   producing authentic optical refraction; a soft progressive scroll-edge blur (`UIScrollEdgeEffect.soft`)
+//   is added only behind bare bar text.
+
+import "headless"
+import "motion"
+import "signals"
+import "ui"
+import "view"
+
+let split_floating_detail_lent : view::Lent[Bool] = view::Lent::new()
+
+/// How far a floating sidebar island's glass rim reaches past its frame; `SplitShell` leaves this much room
+/// between the island and the detail, so no detail ground, scroll-edge fade or bottom seam can cover the rim.
+let floating_island_rim_w : Double = 1.0
+
+/// Full-height Apple scroll-under page shell:
+/// - Solid Content Layer background (`surface().canvas`, or `surface().grouped_bg` when `grouped=true`).
+/// - Single 100%-height `ui::scroll_box` with automatic top/bottom insets so content never hides at rest
+///   yet scrolls directly underneath floating top/bottom glass chrome.
+/// - Scroll-edge blur only where bare text sits over content: a full-height `smoothstep` progressive blur
+///   (`liquid_scroll_edge_node`, `UIScrollEdgeEffect.soft`) is mounted at the top only when the bar shows a
+///   bare center `title` / `subtitle` (override with `top_edge_blur`), and at the bottom only when
+///   `bottom_edge_blur=true` (`safe_bottom + bottom_height + 8` tall, with or without a `bottom` slot).
+///   Bars made only of self-contained glass islands (back button, channel pill, `BarPillGroup`,
+///   `ComposerBar`, `BottomTabs`) get no veil, so crisp content refracts straight through them.
+///   Zero solid top-bar backdrop and zero full-width hairline divider either way.
+/// - Floating transparent navigation overlay (`leading`, optional center `title`/`subtitle`, `trailing`)
+///   and optional floating `bottom` slot (e.g. `composer_bar_node` or `liquid_bottom_tabs_node`).
+/// - `scrollable=false` swaps the scroll viewport for a non-scrolling full-height bounded container (same top/bottom
+///   insets, `.fill()` throughout) so `body` can lay out its own independent scrollers (e.g. a master/detail
+///   workbench whose columns are each a `.fill()` `ui::scroll_box`) at exactly the height left under the bars, with no
+///   outer scroll and no `window_h - magic` height. `scroll` and `large_title`'s collapsing are then unused: the
+///   bar title stays shown.
+pub fn page_shell_node(
+  parent : view::View,
+  body : (view::View) -> Unit,
+  title~ : () -> String = fn() { "" },
+  subtitle~ : () -> String = fn() { "" },
+  leading? : (view::View) -> Unit,
+  trailing? : (view::View) -> Unit,
+  bottom? : (view::View) -> Unit,
+  grouped? : Bool,
+  header_height~ : Double = 44.0,
+  bottom_height~ : Double = 56.0,
+  top_inset? : Double,
+  bottom_inset? : Double,
+  bottom_inset_by? : () -> Double,
+  scroll? : view::Scroll,
+  top_edge_blur? : Bool,
+  bottom_edge_blur~ : Bool = false,
+  bottom_seam~ : Bool = true,
+  safe_top~ : Double = 0.0,
+  safe_bottom~ : Double = 0.0,
+  large_title~ : Bool = false,
+  moves_window~ : Bool = false,
+  scrollable~ : Bool = true,
+  loc~ : String = "",
+) -> view::View {
+  // Nothing scrolls without the scroll viewport, so a large title has nothing to collapse on: the bar title shows.
+  let large_title = large_title && scrollable
+  let has_leading = match leading {
+    Some(_) => true
+    None => false
+  }
+  let has_trailing = match trailing {
+    Some(_) => true
+    None => false
+  }
+  let has_bottom = match bottom {
+    Some(_) => true
+    None => false
+  }
+  let has_header = fn() -> Bool { has_leading || has_trailing || title() != "" || subtitle() != "" }
+  let eff_grouped = match grouped {
+    Some(g) => g
+    None =>
+    match parent.lent(split_floating_detail_lent) {
+      Some(true) => true
+      _ => false
+    }
+  }
+  let canvas_bg = fn() -> Int64 {
+    let s = surface_in(parent)
+    if eff_grouped { s.grouped_bg } else { s.canvas }
+  }
+  let eff_scroll = match scroll {
+    Some(sc) => sc
+    None => view::Scroll::new()
+  }
+  let eff_top_inset = fn() -> Double {
+    let base = match top_inset {
+      Some(v) => v
+      None => if has_header() { header_height + (if large_title { 6.0 } else { 16.0 }) } else { 0.0 }
+    }
+    safe_top + base
+  }
+  // `bottom_inset_by` (reactive, e.g. a bottom bar whose height changes) wins over `bottom_inset`.
+  let eff_bottom_inset = fn() -> Double {
+    let base = match bottom_inset_by {
+      Some(f) => f()
+      None =>
+      match bottom_inset {
+        Some(v) => v
+        None => if has_bottom { bottom_height + 24.0 } else { 0.0 }
+      }
+    }
+    safe_bottom + base
+  }
+  let collapse_p = fn() -> Double {
+    if !large_title {
+      1.0
+    } else {
+      clamp((eff_scroll.drawn_now() - 16.0) / 28.0, 0.0, 1.0)
+    }
+  }
+  parent.box(loc=loc, fn(shell : view::View) -> Unit {
+    shell
+    .fill()
+    .clips(view::Live::Is(true))
+    .ground(view::Live::By(canvas_bg))
+
+    // Layer 1: Full-height (100%) scroll viewport so content glides beneath floating glass chrome; with
+    // `scrollable=false`, a full-height bounded box whose inner `.fill()` box hands `body` the exact height left.
+    if scrollable {
+      let _ = ui::scroll_box(
+        shell,
+        fn(content : view::View) -> Unit {
+          content.padding(view::Live::By(fn() { (0.0, eff_top_inset(), 0.0, eff_bottom_inset()) }))
+          // `body` gets its own box so its padding / gap never overrides the shell's automatic insets.
+          let _ = content.box(fn(inner : view::View) -> Unit {
+            inner
+            .width_share(view::Live::Is(1.0))
+            .lends(surface_context_lent, SurfaceContext::Content)
+            if large_title {
+              inner.show(
+                fn() { title() != "" },
+                fn(lt_wrap : view::View) -> Unit {
+                  lt_wrap
+                  .padding(view::Live::Is((18.0, 0.0, 18.0, 2.0)))
+                  .alpha(view::Live::By(fn() { 1.0 - collapse_p() }))
+                  let _ = lt_wrap.box(fn(lt_txt : view::View) -> Unit {
+                    let _ = lt_txt
+                    .words(view::Live::By(title), look=words_at(34.0, weight=700, lines=1))
+                    .ink(view::Live::By(fn() { surface_in(lt_txt).ink }))
+                  })
+                },
+                at_once=true,
+              )
+            }
+            body(inner)
+          })
+        },
+        scroll=eff_scroll,
+        fill=true,
+        loc=loc,
+      )
+    } else {
+      shell.box(loc=loc, fn(content : view::View) -> Unit {
+        content.fill().padding(view::Live::By(fn() { (0.0, eff_top_inset(), 0.0, eff_bottom_inset()) }))
+        content.box(fn(inner : view::View) -> Unit {
+          inner.fill().lends(surface_context_lent, SurfaceContext::Content)
+          body(inner)
+        })
+      })
+    }
+
+    // Layer 2: Soft progressive scroll-edge blur veils (`UIScrollEdgeEffect.soft`), zero hard hairlines.
+    // No bare text over content, no blur: glass-island-only bars let content refract through them crisply.
+    let top_blur_on = fn() -> Bool {
+      match top_edge_blur {
+        Some(on) => on
+        None => title() != "" || subtitle() != ""
+      }
+    }
+    let top_edge_h = fn(_v : view::View) -> Double {
+      if top_blur_on() {
+        if large_title {
+          let sy = eff_scroll.drawn_now()
+          (safe_top + header_height + 34.0) * clamp(sy / 20.0, 0.0, 1.0)
+        } else {
+          safe_top + header_height + 22.0
+        }
+      } else {
+        0.0
+      }
+    }
+    let top_fade_h = fn(v : view::View) -> Double {
+      let h = top_edge_h(v)
+      if h <= 0.0 {
+        0.0
+      } else if large_title || safe_top > 0.0 {
+        dmin(h, 44.0)
+      } else {
+        h
+      }
+    }
+    liquid_scroll_edge_node(
+      shell,
+      top_edge_h,
+      top_fade_h,
+      side=ScrollEdgeSide::Top,
+      bg=canvas_bg,
+      loc=loc,
+    )
+    let bottom_pad = 12.0
+    // Bottom scroll-edge fade only on request (`bottom_edge_blur=true`), with or without a `bottom`
+    // slot: a bar made of glass islands, or no bar at all, keeps the content crisp to the screen edge.
+    if bottom_edge_blur {
+      let bot_edge_h = fn(_v : view::View) -> Double { safe_bottom + bottom_height + 8.0 }
+      let _ = liquid_scroll_edge_node(
+        shell,
+        bot_edge_h,
+        bot_edge_h,
+        side=ScrollEdgeSide::Bottom,
+        bg=canvas_bg,
+        loc=loc,
+      )
+    } else if has_bottom && bottom_seam {
+      let composer_seam_fade = 18.0
+      let _ = shell.box(loc=loc, fn(wrap : view::View) -> Unit {
+        wrap
+        .over(view::Live::Is(true))
+        .points(view::Live::Is(false))
+        .lies_along(view::Live::Is(view::Lies::End))
+        let _ = wrap.box(fn(scrim : view::View) -> Unit {
+          scrim
+          .width_share(view::Live::Is(1.0))
+          .height(view::Live::Is(Some(bottom_pad + 6.0 + composer_seam_fade)))
+          .points(view::Live::Is(false))
+          .fades(view::Live::Is((0.0, composer_seam_fade, 0.0, 0.0)))
+          let _ = scrim.box(fn(fill : view::View) -> Unit {
+            let _ = fill
+            .width_share(view::Live::Is(1.0))
+            .height_share(view::Live::Is(1.0))
+            .points(view::Live::Is(false))
+            .ground(view::Live::By(canvas_bg))
+          })
+        })
+      })
+    }
+
+    // Layer 3: Floating transparent top navigation overlay (hosts glass islands in leading/trailing).
+    shell.show(
+      has_header,
+      fn(top_overlay : view::View) -> Unit {
+        top_overlay
+        .over(view::Live::Is(true))
+        .points(view::Live::Is(false))
+        .padding(view::Live::Is((14.0, safe_top + 10.0, 14.0, 0.0)))
+        let _ = top_overlay.box(fn(bar : view::View) -> Unit {
+          bar
+          .row(view::Live::Is(true))
+          .height(view::Live::Is(Some(header_height)))
+          .lines_up(view::Live::Is(Some(view::Along::Middle)))
+          .lies_along(view::Live::Is(view::Lies::Between))
+          .gap(view::Live::Is(10.0))
+          .points(view::Live::Is(false))
+          // A desktop window with no title bar of the system's (`hostapi::window_setup(..., true)`): a press on the
+          // bar, not on an island in it, moves the window, as a title bar's does.
+          if moves_window {
+            let _ = bar.moves_window(view::Live::Is(true))
+          }
+
+          // Leading slot
+          bar.box(fn(l_slot : view::View) -> Unit {
+            l_slot
+            .row(view::Live::Is(true))
+            .lines_up(view::Live::Is(Some(view::Along::Middle)))
+            .gap(view::Live::Is(8.0))
+            .shrink(view::Live::Is(0.0))
+            .points(view::Live::Is(false))
+            .lends(surface_context_lent, SurfaceContext::Floating)
+            match leading {
+              Some(f) => f(l_slot)
+              None => ()
+            }
+          })
+
+          // Optional center title / subtitle
+          bar.show(
+            fn() { title() != "" || subtitle() != "" },
+            fn(mid : view::View) -> Unit {
+              mid
+              .grow(view::Live::Is(1.0))
+              .shrink(view::Live::Is(1.0))
+              .min_width(view::Live::Is(Some(0.0)))
+              .lines_up(view::Live::Is(Some(view::Along::Middle)))
+              .lies_along(view::Live::Is(view::Lies::Middle))
+              .points(view::Live::Is(false))
+              .alpha(view::Live::By(fn() { collapse_p() }))
+              .offset(view::Live::By(fn() { (0.0, lerp(5.0, 0.0, collapse_p())) }))
+              mid.show(
+                fn() { title() != "" },
+                fn(t_box : view::View) -> Unit {
+                  let _ = t_box
+                  .words(view::Live::By(title), look=words_at(if large_title { 17.0 } else { 15.0 }, weight=600, lines=1))
+                  .words_centered(view::Live::Is(true))
+                  .ink(view::Live::By(fn() { surface_in(t_box).ink }))
+                  .points(view::Live::Is(false))
+                },
+                at_once=true,
+              )
+              mid.show(
+                fn() { subtitle() != "" },
+                fn(s_box : view::View) -> Unit {
+                  let _ = s_box
+                  .words(view::Live::By(subtitle), look=words_at(11.5, weight=400, lines=1))
+                  .words_centered(view::Live::Is(true))
+                  .ink(view::Live::By(fn() { surface_in(s_box).ink_secondary }))
+                  .points(view::Live::Is(false))
+                },
+                at_once=true,
+              )
+            },
+            at_once=true,
+          )
+
+          // Trailing slot
+          let _ = bar.box(fn(r_slot : view::View) -> Unit {
+            r_slot
+            .row(view::Live::Is(true))
+            .lines_up(view::Live::Is(Some(view::Along::Middle)))
+            .gap(view::Live::Is(6.0))
+            .shrink(view::Live::Is(0.0))
+            .points(view::Live::Is(false))
+            .lends(surface_context_lent, SurfaceContext::Floating)
+            match trailing {
+              Some(f) => f(r_slot)
+              None => ()
+            }
+          })
+        })
+      },
+      at_once=true,
+    )
+
+    // Layer 4: Optional floating bottom bar overlay (e.g. ComposerBar / BottomTabs).
+    match bottom {
+      Some(b_fn) => {
+        let _ = shell.box(fn(bot_overlay : view::View) -> Unit {
+          bot_overlay
+          .over(view::Live::Is(true))
+          .points(view::Live::Is(false))
+          .lies_along(view::Live::Is(view::Lies::End))
+          .padding(view::Live::Is((14.0, 0.0, 14.0, safe_bottom + 14.0)))
+          .lends(surface_context_lent, SurfaceContext::Floating)
+          b_fn(bot_overlay)
+        })
+      }
+      None => ()
+    }
+  })
+}
+
+/// Responsive Apple iOS 26/27 & macOS Tahoe two-column `NavigationSplitView`:
+/// - Wide viewports (`window_w() >= breakpoint`): fixed-width solid `surface().sidebar` + `0.5pt`
+///   `surface().separator` hairline + `.fill()` detail pane; or when `floating_sidebar=true`, a
+///   macOS Tahoe floating rounded Liquid Glass sidebar island inset over a continuous `grouped_bg`
+///   canvas with zero vertical hairline and `SurfaceContext::Content` lent into the island.
+/// - Narrow viewports (`< breakpoint`): switches seamlessly between full-screen sidebar and full-screen
+///   detail view based on `show_detail()`, with zero horizontal crowding or clipping.
+pub fn split_shell_node(
+  parent : view::View,
+  sidebar : (view::View) -> Unit,
+  detail : (view::View) -> Unit,
+  show_detail~ : () -> Bool = fn() { true },
+  breakpoint~ : Double = 760.0,
+  sidebar_width~ : Double = 264.0,
+  floating_sidebar~ : Bool = false,
+  sidebar_inset~ : Double = 10.0,
+  sidebar_radius~ : Double = r_card,
+  sidebar_pad~ : Double = 0.0,
+  loc~ : String = "",
+) -> view::View {
+  parent.box(loc=loc, fn(split : view::View) -> Unit {
+    split.fill().clips(view::Live::Is(true))
+    let is_wide = fn() -> Bool {
+      let w = split.window_w()
+      if w <= 0.0 { true } else { w >= breakpoint }
+    }
+    // A shared editor must leave the old pane before the new pane can mount it.
+    split.switch_by(is_wide, fn(pane : view::View, wide_layout : Bool) -> Unit {
+      if wide_layout {
+        let wide = pane
+        wide.fill().row(view::Live::Is(true)).clips(view::Live::Is(true))
+        if floating_sidebar {
+          wide.ground(view::Live::By(fn() { surface_in(wide).grouped_bg }))
+          wide.box(fn(sb_wrap : view::View) -> Unit {
+            sb_wrap
+            .height_share(view::Live::Is(1.0))
+            .shrink(view::Live::Is(0.0))
+            .min_height(view::Live::Is(Some(0.0)))
+            // (top, end, bottom, start): its rim toward the detail, the inset at the window's edge, right to left too
+            .padding_logical(view::Live::Is((sidebar_inset, floating_island_rim_w, sidebar_inset, sidebar_inset)))
+            sb_wrap.box(fn(sb : view::View) -> Unit {
+              sb
+              .width(view::Live::Is(Some(sidebar_width)))
+              .grow(view::Live::Is(1.0))
+              .shrink(view::Live::Is(1.0))
+              .basis(view::Live::Is(Some(0.0)))
+              .min_height(view::Live::Is(Some(0.0)))
+              .lends(surface_context_lent, SurfaceContext::Content)
+              if sidebar_pad > 0.0 {
+                sb.padding(view::Live::Is((sidebar_pad, sidebar_pad, sidebar_pad, sidebar_pad))) |> ignore
+              }
+              lend_enclosed(sb, fn() { sidebar_radius }, sidebar_pad)
+              liquid_drawer_surface_decorate(sb, radius=sidebar_radius, shadow=fn() { shadow_none }) |> ignore
+              sidebar(sb)
+            })
+          })
+          wide.box(fn(dt : view::View) -> Unit {
+            dt.fill().clips(view::Live::Is(true)).lends(split_floating_detail_lent, true)
+            detail(dt)
+          })
+          // Pure outside shadow caster mounted after `dt` (preserving left->right focus order) so the
+          // floating island's right-edge ambient shadow falls smoothly over `dt` without interior fill.
+          let _ = wide.box(fn(sb_sh : view::View) -> Unit {
+            let _ = sb_sh
+            // (top, end, bottom, start): over the island, at the window's edge right to left too
+            .over_logical(view::Live::Is((Some(sidebar_inset), None, Some(sidebar_inset), Some(sidebar_inset))))
+            .width(view::Live::Is(Some(sidebar_width)))
+            .points(view::Live::Is(false))
+            .radius(view::Live::Is(sidebar_radius))
+            .shadow(view::Live::By(fn() { glass_overlay_shadow_for(is_dark_in(sb_sh)) }))
+            .shadow_outside(view::Live::Is(true))
+          })
+        } else {
+          wide.box(fn(sb : view::View) -> Unit {
+            sb
+            .width(view::Live::Is(Some(sidebar_width)))
+            .height_share(view::Live::Is(1.0))
+            .shrink(view::Live::Is(0.0))
+            .min_height(view::Live::Is(Some(0.0)))
+            .clips(view::Live::Is(true))
+            .ground(view::Live::By(fn() { surface_in(sb).sidebar }))
+            sidebar(sb)
+          })
+          wide.box(fn(sep : view::View) -> Unit {
+            let _ = sep
+            .width(view::Live::Is(Some(hairline_w)))
+            .height_share(view::Live::Is(1.0))
+            .shrink(view::Live::Is(0.0))
+            .ground(view::Live::By(fn() { surface_in(sep).separator }))
+          })
+          let _ = wide.box(fn(dt : view::View) -> Unit {
+            dt.fill().clips(view::Live::Is(true))
+            detail(dt)
+          })
+        }
+      } else {
+        let narrow = pane
+        narrow.fill().clips(view::Live::Is(true))
+        narrow.show(
+          fn() { !show_detail() },
+          fn(sb : view::View) -> Unit {
+            sb
+            .fill()
+            .clips(view::Live::Is(true))
+            .ground(view::Live::By(fn() { surface_in(sb).sidebar }))
+            if floating_sidebar {
+              sb.lends(surface_context_lent, SurfaceContext::Content) |> ignore
+            }
+            sidebar(sb)
+          },
+          at_once=true,
+        )
+        narrow.show(
+          show_detail,
+          fn(dt : view::View) -> Unit {
+            dt.fill().clips(view::Live::Is(true))
+            detail(dt)
+          },
+          at_once=true,
+        )
+      }
+    })
+  })
+}
+
+/// Flat borderless circular icon button for inside `composer_bar_node` (36pt wide, `ctrl_hit_least()` tall hit area,
+/// zero nested glass).
+fn composer_flat_icon_btn(
+  parent : view::View,
+  kind : IconKind,
+  label : String,
+  press : () -> Unit,
+  loc~ : String = "",
+) -> Unit {
+  let _ = headless::button(
+    loc=loc,
+    parent,
+    fn() { label },
+    fn(_e) -> Unit { press() },
+    fn(b : view::View, btn : headless::Button) -> Unit {
+      let hover_t = motion::hover_fade(b, fn() { btn.hovered() })
+      let press_t = motion::hover_fade(b, fn() { btn.pressed() }, duration_ms=motion::pointer_tap_ms)
+      // (`ctrl_hit_least()` tall but 36pt wide whatever the input, laid out at 34pt: the field beside it starts right
+      // after, so the press area grows only up and down)
+      let hit = ctrl_hit_least()
+      let out_y = -(hit - 34.0) / 2.0
+      b
+      .width(view::Live::Is(Some(36.0)))
+      .height(view::Live::Is(Some(hit)))
+      .margin(view::Live::Is((-1.0, out_y, -1.0, out_y)))
+      .shrink(view::Live::Is(0.0))
+      .lines_up(view::Live::Is(Some(view::Along::Middle)))
+      .lies_along(view::Live::Is(view::Lies::Middle))
+      let _ = b.box(fn(circle : view::View) -> Unit {
+        circle
+        .width(view::Live::Is(Some(32.0)))
+        .height(view::Live::Is(Some(32.0)))
+        .radius(view::Live::Is(16.0))
+        .lines_up(view::Live::Is(Some(view::Along::Middle)))
+        .lies_along(view::Live::Is(view::Lies::Middle))
+        .ground(view::Live::By(fn() {
+          let h = hover_t()
+          let p = press_t()
+          let d = is_dark_in(circle)
+          let with_h = if h > 0.001 { alpha(ovl_row_hover(d), h) } else { clear }
+          if p > 0.001 { over(with_h, alpha(ovl_row_press(d), p)) } else { with_h }
+        }))
+        lg_focus_ring(circle, fn() { btn.focus_shown() })
+        let _ = icon_node(circle, kind, size=17.0, ink=fn() { surface_in(circle).ink_secondary })
+      })
+    },
+  )
+}
+
+/// Apple Messages-grade single-layer floating adaptive Liquid Glass message composer capsule:
+/// - Outer single-layer adaptive Liquid Glass pill (`min_height=44`, `r=22`, `padding=(6,5,6,5)`, `gap=4`).
+/// - Optional flat circular `leading` icon slot (defaults to `+`, plus `Paperclip` if `on_attach` is given).
+/// - Borderless transparent `ui::field` (`grow=1.0`, zero nested box-in-box).
+/// - `34pt` circular `ArrowUp` send button (`ui::room_least()` hit area; prominent accent when `can_send()` is true).
+pub fn composer_bar_node(
+  parent : view::View,
+  field : ui::Field,
+  on_send : () -> Unit,
+  placeholder~ : String = "Message",
+  placeholder_by? : () -> String,
+  can_send? : () -> Bool,
+  leading? : (view::View) -> Unit,
+  on_plus? : () -> Unit,
+  on_attach? : () -> Unit,
+  label~ : () -> String = fn() { "Message" },
+  loc~ : String = "",
+) -> view::View {
+  let eff_can_send = match can_send {
+    Some(f) => f
+    None => fn() -> Bool { field.text().length() > 0 }
+  }
+  let trigger_send = fn() -> Unit {
+    if eff_can_send() {
+      on_send()
+    }
+  }
+  parent.box(loc=loc, fn(cap : view::View) -> Unit {
+    cap
+    .row(view::Live::Is(true))
+    .lines_up(view::Live::Is(Some(view::Along::Middle)))
+    .min_height(view::Live::Is(Some(44.0)))
+    .radius(view::Live::Is(22.0))
+    .padding(view::Live::Is((5.0, 5.0, 5.0, 5.0)))
+    .gap(view::Live::Is(4.0))
+    .edge(view::Live::By(fn() { if cap.glass_solid() || ui::glass_solid() { lg_solid_edge(is_dark_in(cap)) } else { (0.0, clear) } }))
+    .says(view::Live::By(fn() { Some(view::said(view::Role::Group, label=label())) }))
+    lg_apply_glass_surface(cap, fn() { liquid_floating_glass(adaptive=true, dark=is_dark_in(cap)) }, shadow_by=fn() { lg_bar_pill_shadow(is_dark_in(cap)) })
+
+    // Leading flat circular icon slot (zero nested glass)
+    match leading {
+      Some(l_fn) => {
+        let _ = cap.box(fn(l_slot : view::View) -> Unit {
+          l_slot
+          .row(view::Live::Is(true))
+          .lines_up(view::Live::Is(Some(view::Along::Middle)))
+          .gap(view::Live::Is(2.0))
+          .shrink(view::Live::Is(0.0))
+          l_fn(l_slot)
+        })
+      }
+      None => {
+        let _ = cap.box(fn(l_slot : view::View) -> Unit {
+          l_slot
+          .row(view::Live::Is(true))
+          .lines_up(view::Live::Is(Some(view::Along::Middle)))
+          .gap(view::Live::Is(2.0))
+          .shrink(view::Live::Is(0.0))
+          let plus_cb = match on_plus {
+            Some(f) => f
+            None => fn() -> Unit { () }
+          }
+          composer_flat_icon_btn(l_slot, IconKind::Plus, "Add", plus_cb, loc=loc)
+          match on_attach {
+            Some(f) => composer_flat_icon_btn(l_slot, IconKind::Paperclip, "Attach", f, loc=loc)
+            None => ()
+          }
+        })
+      }
+    }
+
+    // Center borderless transparent input field (zero box-in-box): the 44pt wrapper inside the glass takes the press
+    // and centers the field's natural-height text, so nothing is drawn or pressed past the capsule.
+    cap.box(fn(fwrap : view::View) -> Unit {
+      fwrap
+      .grow(view::Live::Is(1.0))
+      .basis(view::Live::Is(Some(0.0)))
+      .shrink(view::Live::Is(1.0))
+      .min_width(view::Live::Is(Some(0.0)))
+      .min_height(view::Live::Is(Some(44.0)))
+      .margin(view::Live::Is((0.0, -5.0, 0.0, -5.0)))
+      .clips(view::Live::Is(true))
+      .padding(view::Live::Is((4.0, 0.0, 4.0, 0.0)))
+      .lies_along(view::Live::Is(view::Lies::Middle))
+      .says(view::Live::By(fn() { Some(view::said(view::Role::Group, label="\{label()} Container")) }))
+      .on_press(fn() -> Unit { field.focus() })
+      let typed = ui::field(
+        fwrap,
+        field,
+        placeholder=placeholder,
+        placeholder_by?=placeholder_by,
+        font_size=14.5,
+        max_lines=4,
+        enter_sends=true,
+        label=signals::untracked(label),
+        submitted=fn(_s : String) -> Unit { trigger_send() },
+        colors_by=fn() {
+          let s = surface_in(cap)
+          (s.ink, s.ink_tertiary, s.accent)
+        },
+      )
+      let _ = typed
+      .ink(view::Live::By(fn() {
+        let s = surface_in(typed)
+        if field.text().length() > 0 || field.composing() {
+          s.ink
+        } else {
+          s.ink_tertiary
+        }
+      }))
+    })
+
+    // Trailing 34pt circular ArrowUp send button (`ctrl_hit_least()` hit area via negative margins)
+    let _ = headless::button(
+      loc=loc,
+      cap,
+      fn() { "Send" },
+      fn(_e) -> Unit { trigger_send() },
+      disabled=fn() { !eff_can_send() },
+      fn(b : view::View, btn : headless::Button) -> Unit {
+        let press_t = motion::hover_fade(b, fn() { btn.pressed() && !btn.disabled() }, duration_ms=motion::pointer_tap_ms)
+        // (`ctrl_hit_least()` across, laid out at 34pt)
+        let hit = ctrl_hit_least()
+        let out = -(hit - 34.0) / 2.0
+        b
+        .width(view::Live::Is(Some(hit)))
+        .height(view::Live::Is(Some(hit)))
+        .margin(view::Live::Is((out, out, out, out)))
+        .shrink(view::Live::Is(0.0))
+        .lines_up(view::Live::Is(Some(view::Along::Middle)))
+        .lies_along(view::Live::Is(view::Lies::Middle))
+        let _ = b.box(fn(circle : view::View) -> Unit {
+          circle
+          .width(view::Live::Is(Some(34.0)))
+          .height(view::Live::Is(Some(34.0)))
+          .radius(view::Live::Is(17.0))
+          .lines_up(view::Live::Is(Some(view::Along::Middle)))
+          .lies_along(view::Live::Is(view::Lies::Middle))
+          .scale(view::Live::By(fn() { lerp(1.0, 0.93, press_t()) }), about=view::Pivot::At(0.5, 0.5))
+          .ground(view::Live::By(fn() {
+            let d = is_dark_in(circle)
+            if eff_can_send() {
+              prominent_accent_fill(surface_for(d).accent, dark=d)
+            } else if d {
+              0xFFFFFF1AL
+            } else {
+              0x00000012L
+            }
+          }))
+          lg_focus_ring(circle, fn() { btn.focus_shown() })
+          let _ = icon_node(
+            circle,
+            IconKind::ArrowUp,
+            size=16.0,
+            ink=fn() { if eff_can_send() { white } else { surface_in(circle).ink_tertiary } },
+          )
+        })
+      },
+    )
+  })
+}

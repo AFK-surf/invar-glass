@@ -1,0 +1,372 @@
+// Single source of truth for Liquid Glass optical materials, floating glass surface mounting,
+// and concentric keyboard focus rings across `packages/lg`.
+// Only specialized physical optics (`liquid_merge.pion`, `liquid_surface.pion`) and continuous
+// morph interpolation (`liquid_morph.pion`) may construct `paint::Glass::liquid` directly.
+
+import "paint"
+import "view"
+
+/// Unified regular floating capsule / pill / bar / tile Liquid Glass material.
+fn lg_capsule_glass(
+  dark : Bool,
+  tint~ : Int64 = clear,
+  surface~ : Int64 = clear,
+  bezel~ : Double = 14.0,
+  refraction~ : Double = 18.0,
+  blur~ : Double = 1.2,
+  merge~ : Double = 0.0,
+  adaptive~ : Bool = false,
+) -> paint::Glass {
+  let d = dark
+  let tinted = tint != clear
+  let glass_tint = if tinted {
+    alpha(tint, 0.78)
+  } else if d {
+    0x20202067L
+  } else {
+    0xFDFCFD67L
+  }
+  let solid = if tinted {
+    tint
+  } else if surface != clear {
+    over(colors_for(d).dialog_container, surface)
+  } else if d {
+    0x1E1F24FFL
+  } else {
+    0xFAFAFAFFL
+  }
+  paint::Glass::liquid(
+    blur=blur,
+    tint=glass_tint,
+    solid=solid,
+    saturation=1.0,
+    rim=0.6,
+    bezel=bezel,
+    refraction=refraction,
+    chroma=0.06,
+    merge=merge,
+    adaptive=adaptive,
+  )
+}
+
+/// Progressive scroll-edge frosted glass for an explicit `dark` flag.
+pub fn lg_scroll_edge_glass_for(d : Bool) -> paint::Glass {
+  let bg = (colors_for(d).paper & 0xFFFFFF00L) | 0xFFL
+  paint::Glass::frosted(
+    blur=8.0,
+    tint=alpha(bg, 0.36),
+    solid=bg,
+    saturation=1.25,
+    progressive=true,
+  )
+}
+
+/// Progressive scroll-edge frosted glass (aligned with `sf-ui` `glass_scroll_edge()`).
+pub fn lg_scroll_edge_glass() -> paint::Glass {
+  lg_scroll_edge_glass_for(is_dark())
+}
+
+/// Unified floating panel / menu / popover / list / disclosure / dialog Liquid Glass
+/// (symmetric 50% `0x20202080L` dark / `0xFDFCFD80L` light, `blur=14.0`, `20/16` bevel refraction, `chroma=0.0`).
+fn lg_panel_glass(
+  dark : Bool,
+  bezel~ : Double = 20.0,
+  refraction~ : Double = 16.0,
+) -> paint::Glass {
+  let d = dark
+  paint::Glass::liquid(
+    blur=14.0,
+    tint=if d { 0x20202080L } else { 0xFDFCFD80L },
+    solid=if d { 0x1C1C1EFFL } else { 0xF7F7FAFFL },
+    saturation=1.0,
+    rim=0.6,
+    bezel=bezel,
+    refraction=refraction,
+    chroma=0.0,
+    merge=0.0,
+    adaptive=false,
+  )
+}
+
+/// Unified detached floating sheet / action sheet Liquid Glass (80% symmetric veil `0xCC`).
+fn lg_sheet_glass(
+  dark : Bool,
+  bezel~ : Double = 20.0,
+  refraction~ : Double = 20.0,
+) -> paint::Glass {
+  let d = dark
+  paint::Glass::liquid(
+    blur=14.0,
+    tint=if d { 0x202020CCL } else { 0xFDFCFDCCL },
+    solid=if d { 0x1C1C1EFFL } else { 0xF7F7FAFFL },
+    saturation=1.0,
+    rim=0.6,
+    bezel=bezel,
+    refraction=refraction,
+    chroma=0.0,
+    merge=0.0,
+    adaptive=false,
+  )
+}
+
+/// Liquid glass material for floating sheets that morph smoothly from a detached glass island
+/// (`detent = 0.0`, 80% symmetric `0xCC`) into a high-readability full-height liquid glass surface
+/// (`detent = 1.0`, 86% symmetric `0xDC`) in both light and dark modes.
+fn lg_sheet_glass_at(dark : Bool, detent : Double) -> paint::Glass {
+  let t = clamp(detent, 0.0, 1.0)
+  if t <= 0.001 {
+    return lg_sheet_glass(dark)
+  }
+  let d = dark
+  let a = lerp(204.0, 220.0, t).round().to_int64() & 0xFFL
+  let tint = if d { 0x20202000L | a } else { 0xFDFCFD00L | a }
+  paint::Glass::liquid(
+    blur=lerp(14.0, 16.0, t),
+    tint=tint,
+    solid=if d { 0x1C1C1EFFL } else { 0xF7F7FAFFL },
+    saturation=1.0,
+    rim=lerp(0.6, 0.45, t),
+    bezel=lerp(20.0, 14.0, t),
+    refraction=lerp(20.0, 18.0, t),
+    chroma=0.0,
+    merge=0.0,
+    adaptive=false,
+  )
+}
+
+/// Liquid glass material for floating island side drawers (`r=28pt`, 10pt outer margin).
+/// Symmetric 80% dense liquid glass (`0xFDFCFDCCL` light / `0x202020CCL` dark).
+fn lg_drawer_glass(dark : Bool) -> paint::Glass {
+  let d = dark
+  paint::Glass::liquid(
+    blur=14.0,
+    tint=if d { 0x202020CCL } else { 0xFDFCFDCCL },
+    solid=if d { 0x1C1C1EFFL } else { 0xF7F7FAFFL },
+    saturation=1.0,
+    rim=0.6,
+    bezel=22.0,
+    refraction=22.0,
+    chroma=0.0,
+    merge=0.0,
+    adaptive=false,
+  )
+}
+
+/// 1pt hairline border used when `glass_solid()` degrades a floating glass drawer or sheet to opaque solid.
+fn lg_solid_edge(dark : Bool) -> (Double, Int64) {
+  if dark { (1.0, 0xFFFFFF24L) } else { (1.0, 0x00000018L) }
+}
+
+/// Unified clear refractive loupe / lifted thumb Liquid Glass while pressed/dragged (`press` in `0.0..1.0`).
+fn lg_clear_lens_glass(
+  press : Double,
+  bezel~ : Double = 8.0,
+  refraction~ : Double = 3.0,
+  chroma~ : Double = 0.0,
+  zoom_add~ : Double = 0.0,
+  rim_max~ : Double = 1.0,
+  tint~ : Int64 = 0xFFFFFF00L,
+  solid~ : Int64 = white,
+  droplet_role~ : Int = 0,
+) -> paint::Glass {
+  let p = clamp(press, 0.0, 1.0)
+  paint::Glass::liquid(
+    blur=0.0,
+    tint=tint,
+    solid=solid,
+    saturation=1.0,
+    rim=rim_max * p,
+    bezel=bezel * p,
+    refraction=refraction * p,
+    chroma=chroma * p,
+    merge=0.0,
+    adaptive=false,
+    zoom=1.0 + zoom_add * p,
+    droplet_role=droplet_role,
+  )
+}
+
+/// Lifted thumb drop shadow for Toggle (shadow-free held droplet; Slider uses `lg_slider_thumb_shadow`).
+fn lg_thumb_lift_shadow(_press : Double) -> (Double, Double, Int64) {
+  shadow_none
+}
+
+/// Resting Slider thumb drop shadow (`press` in `0.0..1.0`), matched to iOS 27's UISlider: the white knob is told
+/// apart from a white grouped card by a soft ambient shadow, not a stroke. It fades out on the curve the solid knob
+/// fades on while the held droplet's bezel-ring shadow (`lg_slider_held_ring`) fades in on the same curve, so one of
+/// them is always there and neither jumps.
+fn lg_slider_thumb_shadow(press : Double) -> (Double, Double, Int64) {
+  let k = 1.0 - lm_smoothstep(0.15, 0.75, clamp(press, 0.0, 1.0))
+  if k <= 0.0 {
+    shadow_none
+  } else {
+    (slider_thumb_shadow_blur, slider_thumb_shadow_dy, alpha(black, slider_thumb_shadow_alpha * k))
+  }
+}
+
+/// Lifted loupe drop shadow for Segmented (shadow-free held droplets).
+fn lg_seg_lens_shadow(_press : Double) -> (Double, Double, Int64) {
+  shadow_none
+}
+
+/// Tight outside-only ambient shadow for floating top bar liquid glass pills (PR #8052 `bar_pill_shadow`):
+/// avoids drooping halos and inter-pill shadow bleed on 6pt-spaced top bar groups.
+fn lg_bar_pill_shadow(dark : Bool) -> (Double, Double, Int64) {
+  if dark {
+    (6.0, 2.0, 0x00000040L)
+  } else {
+    (4.0, 1.5, 0x00000012L)
+  }
+}
+
+/// Apply an optional reactive `extra_blur` radius (clamped to `[0.0, 128.0]`, ignoring NaN/negatives) on top of `base`.
+fn lg_glass_with_extra_blur(base : paint::Glass, extra_blur : Option[() -> Double]) -> paint::Glass {
+  match extra_blur {
+    Some(bf) => {
+      let raw = bf()
+      if raw != raw || raw <= 0.0 {
+        base
+      } else {
+        let db = if raw > 128.0 { 128.0 } else { raw }
+        paint::Glass::{ ..base, blur: base.blur + db }
+      }
+    }
+    None => base
+  }
+}
+
+/// Mount a single-layer floating Liquid Glass surface with outside shadow and zero resting hairline edge.
+/// Defaults to theme-adaptive `glass_control_shadow()` when neither `shadow_by` nor `shadow` is provided.
+fn lg_apply_glass_surface(
+  v : view::View,
+  glass : () -> paint::Glass,
+  shadow? : (Double, Double, Int64),
+  shadow_by? : () -> (Double, Double, Int64),
+) -> Unit {
+  let sh = match shadow_by {
+    Some(f) => view::Live::By(f)
+    None =>
+    match shadow {
+      Some(s) => view::Live::Is(s)
+      None => view::Live::By(fn() { glass_control_shadow_for(is_dark_in(v)) })
+    }
+  }
+  let _ = v
+  .shadow(sh)
+  .shadow_outside(view::Live::Is(true))
+  .glass(view::Live::By(fn() { Some(glass()) }))
+}
+
+/// Continuous flat-to-liquid-glass elevation container binding.
+/// At rest (`strength <= 0.001`), emits zero glass and zero backdrop captures while keeping any optional
+/// `flat_ground`. For `0.001 < strength <= 1.0`, smoothly fades `flat_ground` out while materialising
+/// `lg_capsule_glass().at_strength(t)` and an outside-only shadow (compatible with `glass_solid()`).
+pub fn lg_glass_lift_surface(
+  v : view::View,
+  strength : () -> Double,
+  radius : Double,
+  flat_ground~ : () -> Int64 = fn() { clear },
+  shadow? : (Double, Double, Int64),
+  shadow_by? : () -> (Double, Double, Int64),
+  loc~ : String = "",
+) -> view::View {
+  let t = fn() { clamp(strength(), 0.0, 1.0) }
+  let resolve_shadow = fn() -> (Double, Double, Int64) {
+    match shadow_by {
+      Some(f) => f()
+      None =>
+      match shadow {
+        Some(s) => s
+        None => glass_control_shadow_for(is_dark_in(v))
+      }
+    }
+  }
+  v
+  .glass(
+    view::Live::By(fn() {
+      let k = t()
+      if k <= 0.001 {
+        None
+      } else {
+        Some(lg_capsule_glass(is_dark_in(v)).at_strength(k))
+      }
+    }),
+    loc=loc,
+  )
+  .radius(view::Live::Is(radius), loc=loc)
+  .shadow(
+    view::Live::By(fn() {
+      let k = t()
+      if k <= 0.001 {
+        (0.0, 0.0, 0L)
+      } else {
+        let sh = resolve_shadow()
+        (sh.0 * k, sh.1 * k, alpha(sh.2, k))
+      }
+    }),
+    loc=loc,
+  )
+  .shadow_outside(view::Live::Is(true), loc=loc)
+  .ground(
+    view::Live::By(fn() {
+      let fg = flat_ground()
+      if fg == clear {
+        clear
+      } else {
+        let k = t()
+        if k <= 0.001 {
+          fg
+        } else {
+          alpha(fg, 1.0 - k)
+        }
+      }
+    }),
+    loc=loc,
+  )
+  v
+}
+
+/// Concentric outset keyboard focus ring (`outset = 3pt`, `stroke = 2pt`, `gap = 1pt`)
+/// backed by native `View::ring` (zero child node mount, zero flex relayout on Tab,
+/// and drawn outside `parent`'s own clip). Reads corner radius from `parent`'s `.radius(...)`.
+fn lg_focus_ring(
+  parent : view::View,
+  shown : () -> Bool,
+  color? : () -> Int64,
+) -> Unit {
+  let _ = parent.ring(view::Live::By(fn() {
+    if shown() {
+      let c = match color {
+        Some(f) => f()
+        None => colors_in(parent).accent
+      }
+      (2.0, 1.0, c)
+    } else {
+      (0.0, 0.0, clear)
+    }
+  }))
+}
+
+/// Flush inset keyboard focus ring (`stroke = 2pt` default, `gap = 0pt`) backed by
+/// native `View::ring_inset(true)` + `View::ring` (zero child node mount, zero flex relayout on Tab).
+/// Reads corner radius from `parent`'s `.radius(...)`.
+fn lg_inset_focus_ring(
+  parent : view::View,
+  shown : () -> Bool,
+  stroke~ : Double = 2.0,
+  color? : () -> Int64,
+) -> Unit {
+  let _ = parent
+  .ring_inset(view::Live::Is(true))
+  .ring(view::Live::By(fn() {
+    if shown() {
+      let c = match color {
+        Some(f) => f()
+        None => colors_in(parent).accent
+      }
+      (stroke, 0.0, c)
+    } else {
+      (0.0, 0.0, clear)
+    }
+  }))
+}

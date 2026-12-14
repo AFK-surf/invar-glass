@@ -1,0 +1,303 @@
+import "headless"
+import "paint"
+import "signals"
+import "ui"
+import "view"
+
+// Ported from Kyant0/AndroidLiquidGlass (Apache-2.0): catalog/components/LiquidToggle.kt. A track 64 × 28, a capsule
+// going from the track's grey to green as its thumb goes across (Compose's lerp of colours: through Oklab); its thumb a
+// white capsule 40 × 24, 2 in, dragged 20 from end to end. Held, the thumb turns to glass: its white and its blur (8)
+// recede as its lens comes up (5 deep, bending by up to 10, the colours split), its Ambient highlight and its
+// InnerShadow (4) with it, and it grows by half again (springs of 0.6 and 0.7 across and down), squeezed as it goes by
+// how fast (DampedDragAnimation's velocity / 50). A tap turns it; a drag past half its way turns it there; Space and
+// Enter, and a screen reader's Activate, turn it as the UI runtime's headless switch does.
+//
+// The catalog's lens also sees the track itself scaled under it (a combined backdrop): the UI runtime's glass sees what is drawn
+// under it, the track as it is.
+
+///|
+/// C1-smooth lift factor in `[0, 1]` that reaches exact `0` at `p <= seg_lens_alpha_floor` and exact `1` at `p >= 1`,
+/// with zero slope at both endpoints so `press_cutoff = seg_lens_alpha_floor` lands with 0pt geometry snap and C1 continuity.
+fn toggle_lift_curve(p : Double) -> Double {
+  lm_smoothstep(seg_lens_alpha_floor, 1.0, p)
+}
+
+///|
+/// The thumb's glass, held `p` (Native iOS 27.0 clear droplet loupe: zoom=1.0, chroma=0, concave moat pinch in shader).
+fn toggle_glass(p : Double) -> paint::Glass {
+  let p = clamp(p, 0.0, 1.0)
+  paint::Glass::liquid(blur=0.0, tint=0xFFFFFF00L, solid=white, saturation=1.0, rim=1.0 * p, bezel=9.0 * p, refraction=9.0 * p, chroma=0.0, merge=0.0, adaptive=false, zoom=1.0, droplet_role=2)
+}
+
+///|
+/// A LiquidToggle in `parent`, on while `on` says; turned (a tap, a drag past half its way, Space, Enter, Activate),
+/// `turn` is told what it turns to. Read out a switch named `label`, on or off. The node.
+
+pub fn liquid_toggle_node(parent : view::View, on : () -> Bool, turn : (Bool) -> Unit, label : () -> String, disabled? : () -> Bool, width? : Double, height? : Double, track_color? : () -> Int64, on_color? : () -> Int64, finger_only_lens? : Bool, controlled? : Bool, drag? : DampedDrag, loc~ : String = "") -> view::View {
+  let disabled = match disabled { Some(v) => v, None => fn() { false } }
+  let width = match width { Some(v) => v, None => toggle_w }
+  let height = match height { Some(v) => v, None => toggle_h }
+  let finger_only_lens = finger_only_lens.unwrap_or(false)
+  let controlled = controlled.unwrap_or(true)
+
+  let pad = toggle_pad
+  let th = dmax(4.0, height - 2.0 * pad)
+  let tw = if width == toggle_w { thumb_w } else { width * thumb_w / toggle_w }
+  let drag_dist = dmax(1.0, width - 2.0 * pad - tw)
+  let was_on = signals::untracked(on)
+  let dd = match drag {
+    Some(d) => d
+    Option::None =>
+    DampedDrag::new(if was_on { 1.0 } else { 0.0 }, lo=0.0, hi=1.0, held_scale=thumb_held_scale)
+  }
+  // (fraction: where the hand has put it, 0 off to 1 on; did_drag: whether this hold moved it)
+  let fraction = signals::ref_new(if was_on { 1.0 } else { 0.0 })
+  let did_drag = signals::ref_new(false)
+  // (where the hand went down across the window, and where it had it then: each move puts it where that point has
+  // gone, so held past an end and brought back it leaves the end only as the hand reaches where it stopped)
+  let from_x = signals::ref_new(0.0)
+  let from_fraction = signals::ref_new(0.0)
+  headless::toggle(made_for=loc, parent, .Switch, label, on, turn, disabled=disabled, fn(v, sw) {
+    dd.attach(v)
+    let no_lens = fn() {
+      v.glass_solid() || ui::glass_material() != ui::GlassMaterial::Liquid || (finger_only_lens && !(ui::pointing() is .Finger))
+    }
+    let lens = fn(n : view::View) -> Double { if no_lens() { 0.0 } else { dd.pressed(n) } }
+    v.width(.Is(Some(width)), loc="ui/src/glass/liquid_toggle.pion:66:5-66:80").height(.Is(Some(height)), loc="ui/src/glass/liquid_toggle.pion:66:5-66:157").shrink(.Is(0.0), loc="ui/src/glass/liquid_toggle.pion:66:5-66:225").alpha(.By(fn() { if sw.disabled() { 0.5 } else { 1.0 } }), loc="ui/src/glass/liquid_toggle.pion:66:5-66:335") |> ignore
+    // (turned by what is no hand: the keys, a screen reader, its caller; slides cleanly with 0 lens)
+    v.reacts(at_start=false, on, fn(now) {
+      let target = if now { 1.0 } else { 0.0 }
+      if target != fraction.v {
+        fraction.v = target
+        dd.slide_to(target)
+      }
+    })
+    // (the hand on it: a press, a finger's or a mouse's, lifts the lens when !no_lens(), as the slider's does)
+    let pressing_here = signals::ref_new(false)
+    let lifted_before_press = signals::ref_new(false)
+    let cancel_to_authority = fn() {
+      pressing_here.v = false
+      did_drag.v = false
+      lifted_before_press.v = false
+      let orig = if controlled {
+        if signals::untracked(on) { 1.0 } else { 0.0 }
+      } else {
+        from_fraction.v
+      }
+      fraction.v = orig
+      from_fraction.v = orig
+      if no_lens() {
+        dd.drop_lens()
+        dd.slide_to(orig)
+      } else {
+        dd.cancel_to(orig, press_cutoff=seg_lens_alpha_floor)
+      }
+    }
+    let stopped = fn() {
+      let prev = signals::untracked(on)
+      let had_lens = dd.pressing() || dd.has_pending_release()
+      let was_drag = did_drag.v
+      let was_lifted = lifted_before_press.v
+      let requested = if was_drag { fraction.v >= 0.5 } else { !prev }
+      did_drag.v = false
+      lifted_before_press.v = false
+      if requested != prev {
+        turn(requested)
+      }
+      if !v.alive() {
+        return
+      }
+      let after = signals::untracked(on)
+      let settled = if after != prev || controlled { after } else { requested }
+      let target = if settled { 1.0 } else { 0.0 }
+      fraction.v = target
+      if no_lens() {
+        dd.drop_lens()
+        dd.slide_to(target)
+      } else if !had_lens {
+        dd.slide_to(target)
+      } else {
+        dd.settle_to(target, within_frac=0.08, relative_trip=true, press_cutoff=seg_lens_alpha_floor)
+        if !was_drag && !was_lifted && settled != prev && dd.pressing() && !ui::reduced_motion() {
+          let dir = if settled { 1.0 } else { -1.0 }
+          dd.launch_jelly(dir * 240.0)
+        }
+      }
+    }
+    v.gesture(ui::touch_slop(), press=fn(d) {
+      if sw.disabled() {
+        return
+      }
+      pressing_here.v = true
+      from_x.v = d.wx
+      from_fraction.v = fraction.v
+      did_drag.v = false
+      lifted_before_press.v = dd.pressing() || dd.pressed_now() > seg_lens_alpha_floor
+      if !no_lens() {
+        dd.press()
+      }
+    }, tap=fn(_) {
+      if !pressing_here.v {
+        return
+      }
+      if sw.disabled() {
+        cancel_to_authority()
+        return
+      }
+      pressing_here.v = false
+      stopped()
+    }, hold=(150.0, fn(_) { () }), drag=fn(d) {
+      if d.kind == .Off {
+        if pressing_here.v {
+          cancel_to_authority()
+        }
+        return
+      }
+      if sw.disabled() {
+        if pressing_here.v && d.kind == .Up {
+          cancel_to_authority()
+        }
+        return
+      }
+      match d.kind {
+        // (from where it went down: the slop before a drag is the drag's too, as Compose's overSlop)
+        // (from where it went down: the slop before a drag is the drag's too, as Compose's overSlop)
+        view::DragIs::Down | view::DragIs::Moved => {
+          if !pressing_here.v {
+            return
+          }
+          let dx = d.wx - from_x.v
+          let next = clamp(from_fraction.v + dx / drag_dist, 0.0, 1.0)
+          if !did_drag.v && ((next - from_fraction.v).abs() * drag_dist > ui::touch_slop() || dx.abs() >= drag_dist * 0.5) {
+            did_drag.v = true
+          }
+          if !did_drag.v {
+            return
+          }
+          if !no_lens() && !dd.pressing() {
+            dd.press()
+          }
+          fraction.v = next
+          if no_lens() {
+            dd.slide_to(fraction.v)
+          } else {
+            dd.update_value(fraction.v)
+          }
+        }
+        view::DragIs::Up =>
+        if pressing_here.v {
+          let dx = d.wx - from_x.v
+          let next = clamp(from_fraction.v + dx / drag_dist, 0.0, 1.0)
+          if !did_drag.v && dx.abs() >= drag_dist * 0.5 {
+            did_drag.v = true
+          }
+          pressing_here.v = false
+          if did_drag.v {
+            fraction.v = next
+          }
+          stopped()
+        }
+        view::DragIs::Off => ()
+      }
+    })
+    |> ignore
+    v.box(fn(track) {
+      track
+      .over(.Is(true), loc="ui/src/glass/liquid_toggle.pion:199:7-199:75")
+      .radius(.Is(height / 2.0), loc="ui/src/glass/liquid_toggle.pion:200:7-200:85")
+      .ground(.By(fn() {
+        let off_c = match track_color {
+          Some(f) => f()
+          Option::None => toggle_off_track()
+        }
+        let on_c = match on_color {
+          Some(f) => f()
+          Option::None => colors().toggle_on
+        }
+        lerp_color(off_c, on_c, clamp(dd.value(track), 0.0, 1.0))
+      }), loc="ui/src/glass/liquid_toggle.pion:201:7-211:62")
+      |> ignore
+    }, loc="ui/src/glass/liquid_toggle.pion:197:5-213:59")
+    |> ignore
+    v.box(fn(thumb) {
+      let thumb_shape = fn(n : view::View) -> view::GroundShape {
+        let p = clamp(lens(n), 0.0, 1.0)
+        let lp = toggle_lift_curve(p)
+        let vel_scale = lm_smoothstep(0.0, 0.25, lp)
+        let v = if no_lens() { 0.0 } else { (dd.velocity(n) / 50.0).abs() * vel_scale }
+        let vel_sx = 1.0 / (1.0 - clamp(v * 0.75, 0.0, 0.2))
+        let vel_sy = 1.0 - clamp(v * 0.25, 0.0, 0.2)
+        let w = tw * lerp(1.0, thumb_held_scale, lp) * vel_sx
+        let h = th * lerp(1.0, thumb_held_scale, lp) * vel_sy
+        let x = lerp(pad, pad + drag_dist, dd.value(n))
+        let r = h / 2.0
+        view::GroundShape::{
+          dx: x + (tw - w) / 2.0,
+          dy: (height - h) / 2.0,
+          dw: w - tw,
+          dh: h - th,
+          corners: Some((r, r, r, r)),
+        }
+      }
+      thumb
+      .over(.Is(true), loc="ui/src/glass/liquid_toggle.pion:236:7-236:75")
+      .width(.Is(Some(tw)), loc="ui/src/glass/liquid_toggle.pion:237:7-237:80")
+      .height(.Is(Some(th)), loc="ui/src/glass/liquid_toggle.pion:238:7-238:81")
+      .radius(.Is(th / 2.0), loc="ui/src/glass/liquid_toggle.pion:239:7-239:81")
+      .shadow(.By(fn() { thumb_lift_shadow(toggle_lift_curve(clamp(lens(thumb), 0.0, 1.0))) }), loc="ui/src/glass/liquid_toggle.pion:240:7-240:149")
+      .shadow_outside(.Is(true), loc="ui/src/glass/liquid_toggle.pion:241:7-241:85")
+      .ground_drawn(.By(fn() { thumb_shape(thumb) }), loc="ui/src/glass/liquid_toggle.pion:242:7-242:107")
+      |> ignore
+      thumb.box(fn(solid) {
+        solid
+        .over(.Is(true), loc="ui/src/glass/liquid_toggle.pion:246:9-246:77")
+        .width(.Is(Some(tw)), loc="ui/src/glass/liquid_toggle.pion:247:9-247:82")
+        .height(.Is(Some(th)), loc="ui/src/glass/liquid_toggle.pion:248:9-248:83")
+        .radius(.Is(th / 2.0), loc="ui/src/glass/liquid_toggle.pion:249:9-249:83")
+        .ground(.Is(white), loc="ui/src/glass/liquid_toggle.pion:250:9-250:80")
+        .edge(.By(fn() { (0.5, if is_dark() { 0xFFFFFF18L } else { 0x00000014L }) }), loc="ui/src/glass/liquid_toggle.pion:251:9-251:139")
+        .alpha(.By(fn() { 1.0 - lm_smoothstep(0.15, 0.75, clamp(lens(solid), 0.0, 1.0)) }), loc="ui/src/glass/liquid_toggle.pion:252:9-252:145")
+        .ground_drawn(.By(fn() { thumb_shape(solid) }), loc="ui/src/glass/liquid_toggle.pion:253:9-253:109")
+        |> ignore
+      }, loc="ui/src/glass/liquid_toggle.pion:244:7-255:61")
+      |> ignore
+      // Lazy-mount the refraction loupe on first press so idle toggles allocate 0 extra nodes and
+      // 0 hidden glass instances; keep mounted after release so settling triggers 0 Flex layouts.
+      let lens_mounted : signals::Signal[Bool] = signals::signal(false)
+      thumb.reacts(fn() { !no_lens() && (dd.pressing() || dd.pressed(thumb) > seg_lens_alpha_floor) }, fn(active) {
+        if active && !lens_mounted.untracked() {
+          lens_mounted.set(true)
+        }
+      })
+      thumb.show(fn() { lens_mounted.get() }, at_once=true, fn(gl) {
+        gl
+        .over(.Is(true), loc="ui/src/glass/liquid_toggle.pion:267:9-267:77")
+        .points(.Is(false))
+        .width(.Is(Some(tw)), loc="ui/src/glass/liquid_toggle.pion:269:9-269:82")
+        .height(.Is(Some(th)), loc="ui/src/glass/liquid_toggle.pion:270:9-270:83")
+        .radius(.Is(th / 2.0), loc="ui/src/glass/liquid_toggle.pion:271:9-271:83")
+        .glass(.By(fn() {
+          let p = clamp(lens(gl), 0.0, 1.0)
+          if p > seg_lens_alpha_floor {
+            Some(toggle_glass(p))
+          } else {
+            Option::None
+          }
+        }), loc="ui/src/glass/liquid_toggle.pion:272:9-279:64")
+        .alpha(.By(fn() { lm_smoothstep(seg_lens_alpha_floor, 0.65, clamp(lens(gl), 0.0, 1.0)) }), loc="ui/src/glass/liquid_toggle.pion:280:9-280:152")
+        .ground_drawn(.By(fn() { thumb_shape(gl) }), loc="ui/src/glass/liquid_toggle.pion:281:9-281:106")
+        |> ignore
+      }, loc="ui/src/glass/liquid_toggle.pion:265:7-283:61")
+    }, loc="ui/src/glass/liquid_toggle.pion:215:5-284:59")
+    |> ignore
+    // (the keyboard's focus on it: a ring round it in the accent)
+    v.show(fn() { sw.focus_shown() }, fn(ring) {
+      ring
+      .over(.Is(true), loc="ui/src/glass/liquid_toggle.pion:289:7-289:75")
+      .margin(.Is((-3.0, -3.0, -3.0, -3.0)), loc="ui/src/glass/liquid_toggle.pion:290:7-290:97")
+      .radius(.Is(height / 2.0 + 3.0), loc="ui/src/glass/liquid_toggle.pion:291:7-291:91")
+      .edge(.By(fn() { (2.0, colors().accent) }), loc="ui/src/glass/liquid_toggle.pion:292:7-292:103")
+      |> ignore
+    }, loc="ui/src/glass/liquid_toggle.pion:287:5-294:59")
+  }, loc="ui/src/glass/liquid_toggle.pion:60:3-295:56")
+}

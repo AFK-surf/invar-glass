@@ -1,0 +1,1917 @@
+// Tests for calibrated control glass recipes, GPU spot touch highlights, pill/button group press
+// forwarding, discrete stops slider with live preview & value bubble, zero-relayout lazy-lens
+// toggle, segmented custom render_item, practical input params, and glass_control_shadow.
+
+import "headless"
+import "signals"
+import "ui"
+import "view"
+
+fn kit_has_active_liquid_spot(t : ui::Tester) -> Bool {
+  let insts = t.drawn_instances()
+  let mut i = 0
+  while i < insts.length() {
+    let a = insts[i]
+    if a.length() > 14 && a[5] == 6.0 && (a[14] > 0.0 || a[14] < -1.0) {
+      return true
+    }
+    i += 1
+  }
+  false
+}
+
+fn kit_has_solid_hairline_edge(t : ui::Tester, expected_edge : (Double, Int64)) -> Bool {
+  let ch = fn(v : Double) -> Int64 { (v * 255.0).round().to_int64() }
+  let insts = t.drawn_instances()
+  let mut i = 0
+  while i < insts.length() {
+    let a = insts[i]
+    if a.length() > 15 && a[5] == 0.0 && (a[6] - expected_edge.0).abs() < 0.01 {
+      let c = (ch(a[12]) << 24) | (ch(a[13]) << 16) | (ch(a[14]) << 8) | ch(a[15])
+      if c == expected_edge.1 {
+        return true
+      }
+    }
+    i += 1
+  }
+  false
+}
+
+fn kit_sample_icon(parent : view::View, side : Double, ink : () -> Int64) -> Unit {
+  let _ = parent.box(fn(ic : view::View) -> Unit {
+    let _ = ic
+    .width(view::Live::Is(Some(side)))
+    .height(view::Live::Is(Some(side)))
+    .shrink(view::Live::Is(0.0))
+    .shapes(view::Live::By(fn() { ctrl_plus_shapes(side, ink()) }))
+  })
+}
+
+fn kit_spot_matches(a : Option[(Double, Double)], x : Double, y : Double) -> Bool {
+  match a {
+    Some((ax, ay)) => (ax - x).abs() < 1.0e-9 && (ay - y).abs() < 1.0e-9
+    None => false
+  }
+}
+
+test "lg_glass_control_shadow_light_and_dark" {
+  set_dark(Some(false))
+  let light_sh = glass_control_shadow()
+  debug_assert((light_sh.0 - 5.0).abs() < 1.0e-9, "light glass_control_shadow blur must be 5.0")
+  debug_assert((light_sh.1 - 2.0).abs() < 1.0e-9, "light glass_control_shadow dy must be 2.0")
+  debug_assert(light_sh.2 == 0x00000010L, "light glass_control_shadow color must be 0x00000010L")
+
+  set_dark(Some(true))
+  let dark_sh = glass_control_shadow()
+  debug_assert((dark_sh.0 - 6.0).abs() < 1.0e-9, "dark glass_control_shadow blur must be 6.0")
+  debug_assert((dark_sh.1 - 2.0).abs() < 1.0e-9, "dark glass_control_shadow dy must be 2.0")
+  debug_assert(dark_sh.2 == 0x00000038L, "dark glass_control_shadow color must be 0x00000038L")
+
+  set_dark(Some(false))
+}
+
+test "lg_calibrated_optical_recipes_spot_sharing_zoom_press_ink" {
+  let near = fn(a : Double, b : Double) -> Bool { (a - b).abs() < 1.0e-9 }
+  let modes = [false, true]
+  for dark in modes {
+    set_dark(Some(dark))
+    let sp = (18.0, 20.0)
+    let ctrl = liquid_control_glass(spot=sp, sharing=true)
+    let pill = liquid_bar_pill_glass(spot=sp)
+    let flt = liquid_floating_glass(spot=sp, sharing=true)
+    let tab = liquid_tab_bar_glass(spot=sp, merge=12.0)
+    let vclr = liquid_viewer_clear_glass(spot=sp)
+    let vdrk = liquid_viewer_dark_glass(spot=sp)
+    let lens = liquid_tab_lens_glass(1.0)
+    let ink = liquid_press_ink()
+    let edge = liquid_solid_edge()
+    debug_assert(kit_spot_matches(ctrl.spot, 18.0, 20.0) && ctrl.shares_capture && near(ctrl.chroma, 0.06), "control glass spot, sharing, chroma")
+    debug_assert(
+      kit_spot_matches(pill.spot, 18.0, 20.0) && pill.shares_capture && !pill.adaptive && near(pill.blur, 1.2) && near(pill.bezel, 14.0) && near(pill.chroma, 0.06),
+      "bar pill glass recipe",
+    )
+    debug_assert(
+      kit_spot_matches(flt.spot, 18.0, 20.0) && flt.adaptive && flt.shares_capture && near(flt.blur, 1.2) && near(flt.refraction, 28.0) && near(flt.chroma, 0.06),
+      "floating glass recipe",
+    )
+    debug_assert(
+      kit_spot_matches(tab.spot, 18.0, 20.0) && !tab.adaptive && near(tab.blur, 0.60) && near(tab.rim, 0.65) && near(tab.merge, 12.0) && near(tab.refraction, 32.0) && near(tab.chroma, 0.06),
+      "tab bar glass recipe",
+    )
+    debug_assert(
+      kit_spot_matches(vclr.spot, 18.0, 20.0) && near(vclr.blur, 4.0) && near(vclr.saturation, 0.55),
+      "viewer clear glass recipe",
+    )
+    debug_assert(
+      kit_spot_matches(vdrk.spot, 18.0, 20.0) && near(vdrk.blur, 4.0) && vdrk.solid == 0x161618FFL,
+      "viewer dark glass recipe",
+    )
+    debug_assert(
+      near(lens.zoom, 1.0) && near(lens.bezel, 14.0) && near(lens.refraction, 9.0) && near(lens.chroma, 0.0) && near(lens.rim, 1.0),
+      "tab lens glass recipe",
+    )
+    debug_assert(near(edge.0, 0.5), "solid hairline edge width must be 0.5")
+    debug_assert(
+      if dark { ink == 0xFFFFFF38L } else { ink == 0xFFFFFF4CL },
+      "luminous GPU press ink must adapt to theme",
+    )
+  }
+  set_dark(Some(false))
+}
+
+test "lg_adaptive_tab_bar_glass_recipe" {
+  let near = fn(a : Double, b : Double) -> Bool { (a - b).abs() < 1.0e-9 }
+  let modes = [false, true]
+  for dark in modes {
+    set_dark(Some(dark))
+    let sp = (18.0, 20.0)
+    let tab_ad = liquid_tab_bar_glass(spot=sp, merge=12.0, adaptive=true)
+    debug_assert(kit_spot_matches(tab_ad.spot, 18.0, 20.0) && tab_ad.adaptive && near(tab_ad.chroma, 0.06), "adaptive tab bar glass recipe")
+  }
+  set_dark(Some(false))
+}
+
+test "lg_prominent_glass_recipe" {
+  let near = fn(a : Double, b : Double) -> Bool { (a - b).abs() < 1.0e-9 }
+  set_dark(Some(false))
+  let sp = (18.0, 20.0)
+  let prom_l = liquid_prominent_glass(accent=colors().accent, spot=sp, sharing=true)
+  debug_assert(
+    kit_spot_matches(prom_l.spot, 18.0, 20.0) && prom_l.shares_capture && !prom_l.adaptive && near(prom_l.blur, 2.0) && near(prom_l.saturation, 1.15) && near(prom_l.rim, 0.72) && near(prom_l.bezel, 16.0) && near(prom_l.refraction, 22.0) && near(prom_l.chroma, 0.06),
+    "prominent glass light recipe",
+  )
+  set_dark(Some(true))
+  let prom_d = liquid_prominent_glass(accent=colors().accent, spot=sp, sharing=true)
+  debug_assert(
+    kit_spot_matches(prom_d.spot, 18.0, 20.0) && prom_d.shares_capture && !prom_d.adaptive && near(prom_d.blur, 2.0) && near(prom_d.saturation, 1.15) && near(prom_d.rim, 0.72) && near(prom_d.bezel, 16.0) && near(prom_d.refraction, 22.0) && near(prom_d.chroma, 0.06),
+    "prominent glass dark recipe",
+  )
+  set_dark(Some(false))
+}
+
+test "lg_solid_press_ink_recipe" {
+  let modes = [false, true]
+  for dark in modes {
+    set_dark(Some(dark))
+    let solid_ink = liquid_press_ink(solid=true)
+    debug_assert(
+      if dark { solid_ink == 0xFFFFFF38L } else { solid_ink == 0x00000018L },
+      "solid fallback press ink must adapt to theme",
+    )
+  }
+  set_dark(Some(false))
+}
+
+test "lg_button_and_icon_button_gpu_spot_and_solid_fallback" {
+  ui::set_glass_solid(None)
+  let t = lg_case(fn(p : view::View) -> Unit {
+    let _ = p.box(fn(r : view::View) -> Unit {
+      r.row(view::Live::Is(true)).gap(view::Live::Is(16.0)).lines_up(view::Live::Is(Some(view::Along::Middle)))
+      liquid_button_node(r, fn() { "Compact" }, fn() -> Unit { () }, height=32.0, px=12.0, sharing=true)
+      let _ = liquid_icon_button_node(
+        r,
+        fn() { "Orb" },
+        fn(v : view::View, ink : () -> Int64) -> Unit { kit_sample_icon(v, 18.0, ink) },
+        fn() -> Unit { () },
+        side=34.0,
+        sharing=true,
+      )
+    })
+  })
+  assert_no_nested_glass(t, label="buttons at rest")
+  let btn_d = require_drawn(t, "Compact", view::Role::Button)
+  let ico_d = require_drawn(t, "Orb", view::Role::Button)
+  let rest_spot = kit_has_active_liquid_spot(t)
+  // Press button -> GPU spot becomes active
+  t.press_at(btn_d.x + 16.0, btn_d.y + btn_d.h / 2.0)
+  t.run_for(120.0)
+  let btn_spot = kit_has_active_liquid_spot(t)
+  t.release(btn_d.x + 16.0, btn_d.y + btn_d.h / 2.0)
+  t.run_for(springs_out)
+  // Press icon button -> GPU spot becomes active
+  t.press_at(ico_d.x + ico_d.w / 2.0, ico_d.y + ico_d.h / 2.0)
+  t.run_for(120.0)
+  let ico_spot = kit_has_active_liquid_spot(t)
+  t.release(ico_d.x + ico_d.w / 2.0, ico_d.y + ico_d.h / 2.0)
+  t.run_for(springs_out)
+  let released_spot = kit_has_active_liquid_spot(t)
+  // Solid-glass fallback shows adaptive hairline edge with 0 liquid glass instances
+  ui::set_glass_solid(Some(true))
+  t.frame()
+  let solid_liquid = count_liquid_glass(t)
+  let solid_edge = kit_has_solid_hairline_edge(t, liquid_solid_edge())
+  ui::set_glass_solid(None)
+  debug_assert((btn_d.h - 36.0).abs() < 0.01, "button hit height must reach 36pt")
+  debug_assert((ico_d.w - 36.0).abs() < 0.01 && (ico_d.h - 36.0).abs() < 0.01, "icon button hit target must reach 36x36pt")
+  debug_assert(!rest_spot, "rest state must have no active GPU spot")
+  debug_assert(btn_spot, "pressed button must activate GPU spot")
+  debug_assert(ico_spot, "pressed icon button must activate GPU spot")
+  debug_assert(!released_spot, "released controls must clear GPU spot")
+  debug_assert(solid_liquid == 0, "solid fallback must emit 0 liquid glass instances")
+  debug_assert(solid_edge, "solid fallback must render hairline edge")
+  t.dispose()
+}
+
+test "lg_pill_group_and_button_group_outer_spot_and_spring_scale" {
+  ui::set_glass_solid(None)
+  let modes = [false, true]
+  for dark in modes {
+    let pill_ref : signals::Ref[Option[view::View]] = ui::ref_new(None)
+    let t = lg_case(
+      fn(p : view::View) -> Unit {
+        let _ = p.box(fn(r : view::View) -> Unit {
+          r.row(view::Live::Is(true)).gap(view::Live::Is(16.0)).lines_up(view::Live::Is(Some(view::Along::Middle)))
+          let g = liquid_pill_group_node(r, fn(pg : view::View) -> Unit {
+            let _ = headless::button(pg, fn() { "Bell" }, fn(_e) -> Unit { () }, fn(b : view::View, _btn : headless::Button) -> Unit {
+              b
+              .width(view::Live::Is(Some(34.0)))
+              .height(view::Live::Is(Some(34.0)))
+              .radius(view::Live::Is(17.0))
+              .lines_up(view::Live::Is(Some(view::Along::Middle)))
+              .lies_along(view::Live::Is(view::Lies::Middle))
+              bind_pill_press(b)
+              kit_sample_icon(b, 18.0, fn() { colors().content })
+            })
+          }, height=40.0, pad=3.0, gap=2.0)
+          pill_ref.v = Some(g)
+          let _ = liquid_button_group_node(r, fn() {
+            [
+              LiquidGroupAction::new(label=fn() { "Edit" }, icon=fn(v, ink) { kit_sample_icon(v, 18.0, ink) }, press=fn() -> Unit { () }),
+              LiquidGroupAction::new(label=fn() { "Share" }, icon=fn(v, ink) { kit_sample_icon(v, 18.0, ink) }, press=fn() -> Unit { () }),
+            ]
+          })
+        })
+      },
+      dark=dark,
+    )
+    assert_no_nested_glass(t, label="pill group and button group")
+    let pill = match pill_ref.v {
+      Some(v) => v
+      None => {
+        debug_assert(false, "pill group view must be captured")
+        t.dispose()
+        return
+      }
+    }
+    let pscope = match pill.lent(pill_press_lent) {
+      Some(s) => s
+      None => {
+        debug_assert(false, "pill group must lend PillPressScope")
+        t.dispose()
+        return
+      }
+    }
+    let bell_d = require_drawn(t, "Bell", view::Role::Button)
+    let bx = bell_d.x + bell_d.w / 2.0
+    let by = bell_d.y + bell_d.h / 2.0
+    t.press_at(bx, by)
+    t.run_for(120.0)
+    let has_scope_spot = match pscope.fx.untracked().0 {
+      Some(_) => true
+      None => false
+    }
+    let pill_spot = kit_has_active_liquid_spot(t)
+    let pill_scaled = pill.drawn_scale() > 1.01
+    t.release(bx, by)
+    t.run_for(springs_out)
+    let scope_cleared = match pscope.fx.untracked().0 {
+      None => true
+      Some(_) => false
+    }
+    let pill_restored = (pill.drawn_scale() - 1.0).abs() < 0.002
+    let edit_d = require_drawn(t, "Edit", view::Role::Button)
+    let ex = edit_d.x + edit_d.w / 2.0
+    let ey = edit_d.y + edit_d.h / 2.0
+    t.press_at(ex, ey)
+    t.run_for(120.0)
+    let group_spot = kit_has_active_liquid_spot(t)
+    t.release(ex, ey)
+    t.run_for(springs_out)
+    debug_assert(has_scope_spot, "pill group scope spot must be set while child pressed")
+    debug_assert(pill_spot, "pill group must emit active GPU spot while child pressed")
+    debug_assert(pill_scaled, "pill group must spring-scale > 1.01 while child pressed")
+    debug_assert(scope_cleared, "pill group scope spot must clear on release")
+    debug_assert(pill_restored, "pill group scale must settle back to 1.0")
+    debug_assert(group_spot, "button group must emit active GPU spot while child pressed")
+    t.dispose()
+  }
+}
+
+test "lg_toggle_zero_relayout_lazy_lens_custom_size_and_solid_guard" {
+  ui::set_glass_solid(None)
+  let on = signals::signal(false)
+  let t = lg_case(fn(p : view::View) -> Unit {
+    let _ = liquid_toggle_node(
+      p,
+      fn() { on.get() },
+      fn(v : Bool) -> Unit { on.set(v) },
+      fn() { "Compact Toggle" },
+      width=52.0,
+      height=24.0,
+      track_color=fn() { 0x60606844L },
+      on_color=fn() { 0x0088FFFFL },
+    )
+  })
+  let rest_glass = t.drawn_glass().length()
+  let tr = require_drawn(t, "Compact Toggle", view::Role::Switch)
+  let tree = match ui::view_tree() {
+    Some(vt) => vt
+    None => {
+      debug_assert(false, "view_tree must be active")
+      t.dispose()
+      return
+    }
+  }
+  t.press_at(tr.x + 14.0, tr.y + tr.h / 2.0)
+  t.run_for(a_frame)
+  let short_press_glass = t.drawn_glass().length()
+  debug_assert(short_press_glass == 1, "mouse press on toggle lifts clear glass lens immediately when finger_only_lens=false")
+  t.run_for(200.0)
+  let held_glass = t.drawn_glass().length()
+  let laid0 = tree.work().laid
+  let mut i = 1
+  while i <= 10 {
+    t.move_to(tr.x + 14.0 + i.to_double() * 2.0, tr.y + tr.h / 2.0)
+    t.run_for(a_frame)
+    i += 1
+  }
+  t.release(tr.x + 34.0, tr.y + tr.h / 2.0)
+  let mut j = 0
+  while j < 12 {
+    t.run_for(a_frame)
+    j += 1
+  }
+  let laid_delta = tree.work().laid - laid0
+  t.run_for(springs_out)
+  let dragged_on = on.get()
+  let settled_glass = t.drawn_glass().length()
+  // Solid guard prevents glass lens even while held
+  ui::set_glass_solid(Some(true))
+  t.press_at(tr.x + 34.0, tr.y + tr.h / 2.0)
+  t.run_for(120.0)
+  let solid_held_glass = t.drawn_glass().length()
+  t.release(tr.x + 34.0, tr.y + tr.h / 2.0)
+  ui::set_glass_solid(None)
+  t.run_for(springs_out)
+  debug_assert((tr.w - 52.0).abs() < 0.01 && tr.h >= 36.0, "custom toggle width must be 52 with >= 36pt hit height")
+  debug_assert(rest_glass == 0, "idle toggle must emit 0 glass instances")
+  debug_assert(held_glass == 1, "held toggle must mount 1 lens glass instance")
+  debug_assert(laid_delta == 0, "toggle drag and settle must trigger 0 Flex layouts")
+  debug_assert(dragged_on, "dragging toggle right must turn it on")
+  debug_assert(settled_glass == 0, "settled toggle must emit 0 glass instances")
+  debug_assert(solid_held_glass == 0, "solid guard must prevent glass lens while held")
+  debug_assert(!on.get(), "tapping on toggle must turn it off")
+  t.dispose()
+}
+
+test "lg_slider_stops_snap_live_preview_thumb_label_value_bubble" {
+  ui::set_glass_solid(None)
+  let cur = signals::signal(0.0)
+  let names = ["Low", "Medium", "High", "Max"]
+  let t = lg_case(fn(p : view::View) -> Unit {
+    let _ = p.box(fn(b : view::View) -> Unit {
+      b.width(view::Live::Is(Some(320.0)))
+      let _ = liquid_slider_node(
+        b,
+        fn() { cur.get() },
+        fn(v : Double) -> Unit { cur.set(v) },
+        fn() { "Effort" },
+        least=0.0,
+        most=3.0,
+        stops=4,
+        thumb_label=fn(v : Double) -> String { names[clamp(v.round(), 0.0, 3.0).to_int()] },
+        value_bubble=fn(v : Double) -> String { "\{v.round().to_int()}/3" },
+      )
+    })
+  })
+  let rest_glass = t.drawn_glass().length()
+  assert_no_nested_glass(t, label="stops slider at rest")
+  let sr = require_drawn(t, "Effort", view::Role::Slider)
+  let sy = sr.y + sr.h / 2.0
+  // Drag from stop 0 toward ~68% (near stop 2 = "High") and check live preview BEFORE release
+  t.press_at(sr.x + 12.0, sy)
+  t.run_for(a_frame)
+  t.move_to(sr.x + sr.w * 0.68, sy)
+  t.run_for(a_frame)
+  let held_glass = t.drawn_glass().length()
+  let has_high = match t.find("High") {
+    Some(_) => true
+    None => false
+  }
+  let has_bubble = match t.find("2/3") {
+    Some(_) => true
+    None => false
+  }
+  let before_release_val = cur.get()
+  t.release(sr.x + sr.w * 0.68, sy)
+  t.run_for(springs_out)
+  let snapped = cur.get()
+  let after_glass = t.drawn_glass().length()
+  debug_assert(rest_glass == 0, "slider at rest must emit 0 glass instances")
+  debug_assert(held_glass == 1, "held slider must mount 1 lens glass instance")
+  debug_assert(has_high, "live thumb_label must preview High before release")
+  debug_assert(has_bubble, "live value_bubble must preview 2/3 before release")
+  debug_assert((before_release_val - 0.0).abs() < 0.01, "stops slider must not commit before release")
+  debug_assert((snapped - 2.0).abs() < 0.01, "stops slider must snap to stop 2 on release")
+  debug_assert(after_glass == 0, "settled slider must emit 0 glass instances")
+  t.dispose()
+}
+
+test "lg_segmented_render_item_and_solid_hairline" {
+  ui::set_glass_solid(None)
+  let sel = signals::signal(0)
+  let t = lg_case(fn(p : view::View) -> Unit {
+    let _ = liquid_segmented_node(
+      p,
+      fn() { ["First", "Second", "Third"] },
+      fn() { sel.get() },
+      fn(i : Int) -> Unit { sel.set(i) },
+      width=240.0,
+      render_item=fn(slot : view::View, _idx : Int, is_selected : () -> Bool) -> Unit {
+        kit_sample_icon(slot, 18.0, fn() { if is_selected() { colors().accent } else { colors().content } })
+      },
+    )
+  })
+  assert_no_nested_glass(t, label="custom render_item segmented")
+  let third_d = require_drawn(t, "Third", view::Role::Tab)
+  t.tap(third_d.x + third_d.w / 2.0, third_d.y + third_d.h / 2.0)
+  t.run_for(springs_out)
+  ui::set_glass_solid(Some(true))
+  t.frame()
+  let solid_edge = kit_has_solid_hairline_edge(t, liquid_solid_edge())
+  let solid_glass = t.drawn_glass().length()
+  ui::set_glass_solid(None)
+  debug_assert(sel.get() == 2, "tapping Third tab must select index 2")
+  debug_assert(solid_edge, "segmented control solid fallback must render hairline edge")
+  debug_assert(solid_glass == 0, "segmented control solid fallback must emit 0 glass")
+  t.dispose()
+}
+
+test "lg_inputs_placeholder_by_height_by_leading_on_escape_and_solid_edge" {
+  ui::set_glass_solid(None)
+  let sf = ui::Field::new()
+  let tf = ui::Field::new()
+  let hint = signals::signal("Find chats")
+  let escaped = ui::ref_new(0)
+  let t = lg_case(fn(p : view::View) -> Unit {
+    let _ = p.box(fn(b : view::View) -> Unit {
+      b.width(view::Live::Is(Some(360.0))).gap(view::Live::Is(12.0))
+      liquid_search_bar_node(
+        b,
+        sf,
+        placeholder_by=fn() { hint.get() },
+        height_by=fn() { 36.0 },
+        leading=fn(v : view::View, ink : () -> Int64) -> Unit { kit_sample_icon(v, 16.0, ink) },
+        on_escape=fn() -> Unit { escaped.v = escaped.v + 1 },
+      )
+      let _ = liquid_text_field_node(
+        b,
+        tf,
+        placeholder_by=fn() { hint.get() },
+        height_by=fn() { 38.0 },
+        label=fn() { "Query" },
+      )
+    })
+  })
+  assert_no_nested_glass(t, label="inputs with practical params")
+  let field_d = require_drawn(t, "Search", view::Role::TextField)
+  t.tap(field_d.x + field_d.w / 2.0, field_d.y + field_d.h / 2.0)
+  t.run_for(a_frame)
+  t.key(ui::key_escape)
+  t.run_for(a_frame)
+  ui::set_glass_solid(Some(true))
+  t.frame()
+  let solid_edge = kit_has_solid_hairline_edge(t, liquid_solid_edge())
+  let solid_glass = t.drawn_glass().length()
+  ui::set_glass_solid(None)
+  debug_assert(escaped.v == 1, "Escape in focused search bar must fire on_escape")
+  debug_assert(solid_edge, "inputs solid fallback must render hairline edge")
+  debug_assert(solid_glass == 0, "inputs solid fallback must emit 0 glass")
+  t.dispose()
+}
+
+test "lg_prominent_accent_wcag_aa_and_button_prominent_mode" {
+  ui::set_glass_solid(None)
+  let modes = [false, true]
+  for dark in modes {
+    set_dark(Some(dark))
+    let card = if dark { 0x1C1C1EFFL } else { 0xFFFFFFFFL }
+    let samples : Array[Int64] = [0x0088FFFFL, 0x34C759FFL, 0xFF9F0AFFL, 0xA62908FFL, 0x004EA8FFL]
+    debug_assert(prominent_accent_fill(0x0088FFFFL) == 0x0088FFFFL, "default prominent_accent_fill preserves vivid native blue")
+    let mut si = 0
+    while si < samples.length() {
+      let safe = prominent_accent_fill(samples[si], high_contrast=true)
+      let solid_cr = ui::contrast_ratio(white, safe)
+      let glass_cr = ui::contrast_ratio(white, over(card, alpha(safe, 0.85)))
+      debug_assert(solid_cr >= 4.6, "high_contrast prominent_accent_fill must reach >= 4.6:1 solid contrast")
+      debug_assert(glass_cr >= 4.6, "high_contrast prominent_accent_fill must reach >= 4.6:1 at 85% alpha over card")
+      si += 1
+    }
+    let clicks = ui::ref_new(0)
+    let t = lg_case(
+      fn(p : view::View) -> Unit {
+        let _ = p.box(fn(r : view::View) -> Unit {
+          r.row(view::Live::Is(true)).gap(view::Live::Is(16.0)).lines_up(view::Live::Is(Some(view::Along::Middle)))
+          liquid_button_node(r, fn() { "Primary" }, fn() -> Unit { clicks.v = clicks.v + 1 }, prominent=true)
+          Button(r, label="Deploy", on_press=fn() -> Unit { clicks.v = clicks.v + 1 }, prominent=true)
+          let _ = liquid_capsule_node(
+            r,
+            fn(v : view::View) -> Unit {
+              let _ = v.width(view::Live::Is(Some(64.0))).height(view::Live::Is(Some(32.0)))
+            },
+            tone=LiquidCapsuleTone::Prominent,
+          )
+        })
+      },
+      dark=dark,
+    )
+    assert_no_nested_glass(t, label="prominent buttons and capsule")
+    t.assert_rooms(label="prominent buttons")
+    let primary_d = require_drawn(t, "Primary", view::Role::Button)
+    t.tap(primary_d.x + primary_d.w / 2.0, primary_d.y + primary_d.h / 2.0)
+    t.run_for(springs_out)
+    debug_assert(clicks.v == 1, "tapping prominent button must fire press callback")
+    debug_assert(count_liquid_glass(t) == 3, "prominent buttons and capsule must emit 3 liquid glass surfaces")
+    t.dispose()
+  }
+  set_dark(Some(false))
+}
+
+test "lg_segmented_ios26_lens_z_order_lifted_pill_and_zero_relayout" {
+  ui::set_glass_solid(None)
+  debug_assert((ctrl_seg_held_scale - 1.15).abs() < 1.0e-9, "ctrl_seg_held_scale must be 1.15")
+  let modes = [false, true]
+  for dark in modes {
+    let sel = signals::signal(0)
+    let drag = DampedDrag::new(0.0, lo=0.0, hi=2.0, held_scale=ctrl_seg_held_scale)
+    let t = lg_case(
+      fn(p : view::View) -> Unit {
+        let _ = liquid_segmented_node(
+          p,
+          fn() { ["Day", "Week", "Month"] },
+          fn() { sel.get() },
+          fn(i : Int) -> Unit { sel.set(i) },
+          width=320.0,
+          drag=drag,
+        )
+      },
+      dark=dark,
+    )
+    t.run_shown(springs_out)
+    t.assert_rooms(label="liquid_segmented 36pt hit area")
+    let expected_idle = if dark { 0x68686EFFL } else { 0xFFFFFFFFL }
+    let mut idle_pill_count = 0
+    for d in t.drawn() {
+      if d.ground == expected_idle && d.radius > 10.0 && d.h > 20.0 {
+        match ui::view_tree() {
+          Some(vt) => {
+            let shape = vt.ground_drawn_of(d.id)
+            if shape.dw > 20.0 {
+              idle_pill_count = idle_pill_count + 1
+              debug_assert(d.edge.0 == 0.0, "resting segmented pill must have zero border width (iOS 27)")
+              debug_assert(d.shadow.0 == 0.0 && d.shadow.2 == 0L, "resting segmented pill must have zero shadow (iOS 27)")
+            }
+          }
+          None => ()
+        }
+      }
+    }
+    debug_assert(idle_pill_count == 1, "rest must draw exactly 1 borderless/shadowless segmented pill")
+    let day_d = require_drawn(t, "Day", view::Role::Tab)
+    let week_d = require_drawn(t, "Week", view::Role::Tab)
+    debug_assert((day_d.h - 36.0).abs() < 0.01, "segmented item hit height must reach 36pt")
+    let tree = match ui::view_tree() {
+      Some(vt) => vt
+      None => {
+        debug_assert(false, "view_tree must be active")
+        t.dispose()
+        return
+      }
+    }
+    // Drag across to lift the clear refraction lens and verify Z-order (lens glass instance AFTER text instances) & laid == 0.
+    let sx = day_d.x + day_d.w / 2.0
+    let sy = day_d.y + day_d.h / 2.0
+    t.press_at(sx, sy)
+    t.run_for(260.0)
+    let before_laid = tree.work().laid
+    t.move_to(week_d.x + week_d.w / 2.0, sy)
+    t.run_for(120.0)
+    let after_laid = tree.work().laid
+    let insts = t.drawn_instances()
+    let mut last_text_idx = -1
+    let mut last_glass_idx = -1
+    let mut ii = 0
+    while ii < insts.length() {
+      let a = insts[ii]
+      if a.length() > 5 {
+        if a[5] == 1.0 || a[5] == 7.0 {
+          last_text_idx = ii
+        }
+        if a[5] == 6.0 {
+          last_glass_idx = ii
+        }
+      }
+      ii += 1
+    }
+    t.release(week_d.x + week_d.w / 2.0, sy)
+    t.run_shown(springs_out)
+    debug_assert(after_laid == before_laid, "dragging segmented lens must perform zero relayout (laid == 0)")
+    debug_assert(last_text_idx >= 0 && last_glass_idx > last_text_idx, "segmented refraction lens must render AFTER segment labels")
+    debug_assert(sel.get() == 1, "releasing segmented drag over Week must select index 1")
+    t.dispose()
+  }
+}
+
+test "lg_slider_ios26_elastic_track_thickening_and_zero_relayout" {
+  ui::set_glass_solid(None)
+  let sval = signals::signal(40.0)
+  let t = lg_case(fn(p : view::View) -> Unit {
+    let _ = p.box(fn(w : view::View) -> Unit {
+      w.width(view::Live::Is(Some(240.0)))
+      let _ = liquid_slider_node(
+        w,
+        fn() { sval.get() },
+        fn(v : Double) -> Unit { sval.set(v) },
+        fn() { "Volume" },
+        least=0.0,
+        most=100.0,
+        track_held_grow=2.0,
+      )
+    })
+  })
+  t.run_shown(springs_out)
+  let tree = match ui::view_tree() {
+    Some(vt) => vt
+    None => {
+      debug_assert(false, "view_tree must be active")
+      t.dispose()
+      return
+    }
+  }
+  let max_track_h = fn() -> Double {
+    let insts = t.drawn_instances()
+    let mut best = 0.0
+    let mut i = 0
+    while i < insts.length() {
+      let a = insts[i]
+      // Track is a wide rect (kind == 0, width > 180.0, height <= 12.0)
+      if a.length() > 5 && a[5] == 0.0 && a[2] > 180.0 && a[3] <= 12.0 && a[3] > best {
+        best = a[3]
+      }
+      i += 1
+    }
+    best
+  }
+  let rest_h = max_track_h()
+  let sl_d = require_drawn(t, "Volume", view::Role::Slider)
+  let sx = sl_d.x + sl_d.w * 0.4
+  let sy = sl_d.y + sl_d.h / 2.0
+  t.press_at(sx, sy)
+  t.move_to(sx + 40.0, sy)
+  let before_laid = tree.work().laid
+  t.run_for(200.0)
+  let held_h = max_track_h()
+  t.move_to(sx + 80.0, sy)
+  t.run_for(120.0)
+  let after_laid = tree.work().laid
+  t.release(sx + 80.0, sy)
+  t.run_shown(springs_out)
+  let settled_h = max_track_h()
+  debug_assert((rest_h - 6.0).abs() < 0.2, "slider track at rest must be 6pt tall")
+  debug_assert(held_h > 7.2 && held_h <= 8.5, "slider track must elastically thicken toward 8pt while dragged")
+  debug_assert((settled_h - 6.0).abs() < 0.2, "slider track must return to 6pt after release")
+  debug_assert(after_laid == before_laid, "slider elastic track thickening must perform zero relayout (laid == 0)")
+  t.dispose()
+}
+
+test "lg_default_buttons_and_icon_buttons_pass_36pt_room_rules" {
+  ui::set_glass_solid(None)
+  let t = lg_case(fn(p : view::View) -> Unit {
+    let _ = p.box(fn(r : view::View) -> Unit {
+      r.row(view::Live::Is(true)).gap(view::Live::Is(16.0)).lines_up(view::Live::Is(Some(view::Along::Middle)))
+      liquid_button_node(r, fn() { "Save" }, fn() -> Unit { () })
+      liquid_icon_button_node(
+        r,
+        fn() { "Small Icon" },
+        fn(v : view::View, ink : () -> Int64) -> Unit { kit_sample_icon(v, 14.0, ink) },
+        fn() -> Unit { () },
+        size=LiquidButtonSize::Small,
+      )
+      let _ = liquid_icon_button_node(
+        r,
+        fn() { "Regular Icon" },
+        fn(v : view::View, ink : () -> Int64) -> Unit { kit_sample_icon(v, 16.0, ink) },
+        fn() -> Unit { () },
+        size=LiquidButtonSize::Regular,
+      )
+    })
+  })
+  t.run_shown(springs_out)
+  let save_d = require_drawn(t, "Save", view::Role::Button)
+  let sm_d = require_drawn(t, "Small Icon", view::Role::Button)
+  let reg_d = require_drawn(t, "Regular Icon", view::Role::Button)
+  debug_assert((save_d.h - 36.0).abs() < 0.01, "default 30pt button must have 36pt hit height")
+  debug_assert((sm_d.w - 36.0).abs() < 0.01 && (sm_d.h - 36.0).abs() < 0.01, "Small icon button must have 36x36pt hit area")
+  debug_assert((reg_d.w - 36.0).abs() < 0.01 && (reg_d.h - 36.0).abs() < 0.01, "Regular icon button must have 36x36pt hit area")
+  t.assert_rooms(label="default lg buttons and icon buttons")
+  assert_no_nested_glass(t, label="default lg buttons and icon buttons")
+  t.dispose()
+}
+
+test "lg_search_bar_centered_caret_theme_ring_and_apple_ui" {
+  ui::set_glass_solid(None)
+  let sf = ui::Field::new()
+  let sf_tall = ui::Field::new()
+  let t = lg_case(
+    fn(p : view::View) -> Unit {
+      let _ = p.box(fn(col : view::View) -> Unit {
+        col.width(view::Live::Is(Some(320.0))).gap(view::Live::Is(16.0))
+        liquid_search_bar_node(
+          col,
+          sf,
+          placeholder="Filter 35 parts...",
+          label=fn() { "Filter" },
+        )
+        let _ = liquid_search_bar_node(
+          col,
+          sf_tall,
+          placeholder="Tall search...",
+          height_by=fn() { 40.0 },
+          label=fn() { "Tall Filter" },
+        )
+      })
+    },
+    dark=true,
+  )
+  t.run_shown(springs_out)
+  assert_apple_ui(t, label="liquid_search_bar_node")
+
+  let fd = require_drawn(t, "Filter", view::Role::TextField)
+  debug_assert(fd.h >= 36.0, "search bar text field hit height must be >= 36.0pt")
+
+  // Locate the 32pt default capsule (kind == 6, h == 32) and 40pt tall capsule (kind == 6, h == 40)
+  let find_capsule = fn(target_h : Double) -> (Double, Double, Double, Double) {
+    let insts = t.drawn_instances()
+    let mut i = 0
+    while i < insts.length() {
+      let a = insts[i]
+      if a.length() > 5 && a[5] == 6.0 && (a[3] - target_h).abs() < 0.5 {
+        return (a[0], a[1], a[2], a[3])
+      }
+      i += 1
+    }
+    (0.0, 0.0, 0.0, 0.0)
+  }
+  let (cx, cy, cw, ch) = find_capsule(32.0)
+  debug_assert(cw > 200.0 && (ch - 32.0).abs() < 0.5, "default search capsule must be 32pt tall")
+  let cap_mid = cy + ch / 2.0
+
+  // Verify placeholder text glyphs are vertically centered inside the 32pt capsule (within 1.0pt)
+  let first_glyph_in = fn(bx : Double, by : Double, bw : Double, bh : Double) -> (Bool, Double, Double, Int64) {
+    let ch_u8 = fn(v : Double) -> Int64 { (v * 255.0).round().to_int64() }
+    let insts = t.drawn_instances()
+    let mut i = 0
+    while i < insts.length() {
+      let a = insts[i]
+      if a.length() > 11 && a[5] == 1.0 && a[0] >= bx && a[0] <= bx + bw && a[1] >= by - 4.0 && a[1] <= by + bh + 4.0 {
+        let col = (ch_u8(a[8]) << 24) | (ch_u8(a[9]) << 16) | (ch_u8(a[10]) << 8) | ch_u8(a[11])
+        return (true, a[1], a[3], col)
+      }
+      i += 1
+    }
+    (false, 0.0, 0.0, 0L)
+  }
+  let (has_g, gy, gh, dark_gcol) = first_glyph_in(cx, cy, cw, ch)
+  debug_assert(has_g, "search bar must render placeholder glyphs")
+  debug_assert(
+    ((gy + gh / 2.0) - cap_mid).abs() <= 1.0,
+    "placeholder glyph vertical center (\{gy + gh / 2.0}) must align with 32pt capsule center (\{cap_mid}) within 1.0pt",
+  )
+
+  // Focus the 32pt search bar and verify caret aligns with text and stays inside capsule
+  t.tap(cx + cw / 2.0, cap_mid)
+  t.run_shown(200.0)
+  let insts_f = t.drawn_instances()
+  let mut has_caret = false
+  let mut caret_y = 0.0
+  let mut caret_h = 0.0
+  let mut ci = 0
+  while ci < insts_f.length() {
+    let a = insts_f[ci]
+    if a.length() > 5 && a[5] == 0.0 && a[2] > 0.5 && a[2] <= 2.5 && a[3] >= 12.0 && a[3] <= 24.0 && a[0] >= cx && a[0] <= cx + cw && a[1] >= cy - 4.0 && a[1] <= cy + ch + 4.0 {
+      has_caret = true
+      caret_y = a[1]
+      caret_h = a[3]
+      break
+    }
+    ci += 1
+  }
+  debug_assert(has_caret, "focused search bar must draw caret")
+  debug_assert(caret_y >= cy && caret_y + caret_h <= cy + ch, "focused caret [\{caret_y}, \{caret_y + caret_h}] must stay inside capsule [\{cy}, \{cy + ch}]")
+  debug_assert(
+    ((caret_y + caret_h / 2.0) - cap_mid).abs() <= 1.0,
+    "focused caret center (\{caret_y + caret_h / 2.0}) must align with capsule center (\{cap_mid})",
+  )
+
+  // Dark -> Light theme switch must update field colors and rendered placeholder ink
+  set_dark(Some(false))
+  t.frame()
+  let light_expected_ph = ctrl_placeholder_ink(is_dark())
+  let (sf_col, sf_ph, sf_caret) = sf.text_colors()
+  debug_assert(sf_col == colors().content, "theme switch must update field.color")
+  debug_assert(sf_ph == light_expected_ph, "theme switch must update field.ph_color")
+  debug_assert(sf_caret == colors().accent, "theme switch must update field.caret_color")
+  let (has_gl, _, _, light_gcol) = first_glyph_in(cx, cy, cw, ch)
+  debug_assert(has_gl && light_gcol != dark_gcol, "theme switch must update rendered placeholder glyph ink")
+
+  // Focus the 40pt height_by search bar via Tab (keyboard focus ring) and verify ring radius == 23.0pt (20.0 + 3.0).
+  // The tap above gave the tree focus to the 32pt bar, so one Tab moves it on to the tall one.
+  let (tx, ty, tw, th) = find_capsule(40.0)
+  debug_assert(tw > 200.0 && (th - 40.0).abs() < 0.5, "tall search capsule must be 40pt tall")
+  t.key(ui::key_tab)
+  t.run_shown(200.0)
+  let insts_t = t.drawn_instances()
+  let mut ring_radius_ok = false
+  let mut rings_seen = ""
+  let mut ti = 0
+  while ti < insts_t.length() {
+    let a = insts_t[ti]
+    if a.length() > 6 && a[5] == 0.0 && a[6] > 0.5 {
+      rings_seen = rings_seen + " (y=\{a[1]} h=\{a[3]} r=\{a[4]} bw=\{a[6]})"
+      if (a[1] - ty).abs() < 6.0 && (a[3] - 40.0).abs() < 8.0 && (a[4] - 23.0).abs() < 0.5 {
+        ring_radius_ok = true
+        break
+      }
+    }
+    ti += 1
+  }
+  debug_assert(ring_radius_ok, "height_by=40.0 search bar focus ring radius must sync to 23.0pt; ty=\{ty} seen=\{rings_seen}")
+  set_dark(Some(false))
+  t.dispose()
+}
+
+test "lg_droplet_role_unscaled_at_strength_and_accessibility_priority" {
+  ui::set_glass_solid(None)
+  ui::set_glass_frost(0.0)
+
+  // 1. Recipe at_strength(0.5 / 0.8 / 1.0) preserves slot 7 droplet_role (-16/-32/-48/-64)
+  //    while scaling slot 21 (refraction); public Glass::liquid(blur=0, tint=0xFFFFFF00) emits slot 7 == 0.0.
+  let recipes : Array[(paint::Glass, Double, Double)] = [
+    (lg_clear_lens_glass(1.0, bezel=9.0, refraction=9.0, droplet_role=1), -16.0, 9.0),
+    (lg_clear_lens_glass(1.0, bezel=9.0, refraction=9.0, droplet_role=2), -32.0, 9.0),
+    (lg_clear_lens_glass(1.0, bezel=9.0, refraction=9.0, chroma=0.04, droplet_role=3), -48.0, 9.0),
+    (liquid_tab_lens_glass(1.0), -64.0, 9.0),
+    (paint::Glass::liquid(blur=0.0, tint=0xFFFFFF00L, refraction=9.0), 0.0, 9.0),
+  ]
+  for s in [0.5, 0.8, 1.0] {
+    let t = lg_case(fn(p : view::View) -> Unit {
+      for item in recipes {
+        let g = item.0.at_strength(s)
+        p.box(fn(b : view::View) -> Unit {
+          let _ = b.width(view::Live::Is(Some(60.0))).height(view::Live::Is(Some(40.0))).glass(view::Live::Is(Some(g)))
+        })
+      }
+    })
+    t.frame()
+    let sc = t.scene()
+    let mut found = 0
+    let mut k = 0
+    while k < sc.ninst {
+      let b = k * 64
+      if sc.inst[b + 5].to_int() == 6 {
+        let exp_slot7 = recipes[found].1
+        let exp_refract = recipes[found].2 * s
+        debug_assert((sc.inst[b + 7].to_double() - exp_slot7).abs() < 0.001, "droplet_role slot 7 must stay unscaled at strength=\{s}")
+        debug_assert((sc.inst[b + 21].to_double() - exp_refract).abs() < 0.01, "slot 21 refraction must scale proportionally at strength=\{s}")
+        found += 1
+      }
+      k += 1
+    }
+    debug_assert(found == 5, "expected all 5 glass instances emitted")
+    t.dispose()
+  }
+
+  // 2. Real Switch accessibility & glass_frost priority:
+  //    frost == 0.0 (and <= 0.0001) keeps slot 7 == -32.0; frost == 0.5 smoothly responds with positive frosted blur;
+  //    returning to frost <= 0.0001 restores -32.0; discrete more_contrast_now() produces positive blur; glass_solid emits 0 glass.
+  let sw_on = signals::signal(true)
+  let dd = DampedDrag::new(1.0, lo=0.0, hi=1.0, held_scale=thumb_held_scale)
+  let t = lg_case(fn(p : view::View) -> Unit {
+    let _ = liquid_toggle_node(p, fn() { sw_on.get() }, fn(v) { sw_on.set(v) }, fn() { "Role Switch" }, drag=dd)
+  })
+  dd.press()
+  t.run_shown(springs_out)
+  for fr in [0.00009, 0.5, 0.00009] {
+    ui::set_glass_frost(fr)
+    t.frame()
+    let sc = t.scene()
+    let mut sw_slots = 0
+    let mut k = 0
+    while k < sc.ninst {
+      let b = k * 64
+      if sc.inst[b + 5].to_int() == 6 {
+        if fr <= 0.0001 {
+          debug_assert((sc.inst[b + 7] - (-32.0)).abs() < 0.001, "Switch slot 7 must stay -32.0 under frost=\{fr}")
+        } else {
+          debug_assert(sc.inst[b + 7] > 0.0, "Switch slot 7 must smoothly frost (blur > 0) under frost=\{fr}, got \{sc.inst[b + 7]}")
+        }
+        sw_slots += 1
+      }
+      k += 1
+    }
+    debug_assert(sw_slots == 1, "Switch must emit 1 glass instance under frost=\{fr}")
+  }
+  ui::set_glass_frost(0.0)
+
+  // Increase Contrast -> exits crystal droplet mode into frosted high-contrast glass (slot 7 > 0)
+  t.set_increase_contrast(true)
+  t.frame()
+  let sc_hc = t.scene()
+  let mut hc_glass = 0
+  let mut kh = 0
+  while kh < sc_hc.ninst {
+    let b = kh * 64
+    if sc_hc.inst[b + 5].to_int() == 6 {
+      debug_assert(sc_hc.inst[b + 7] > 0.0, "more_contrast_now() must exit crystal droplet mode with positive blur")
+      hc_glass += 1
+    }
+    kh += 1
+  }
+  debug_assert(hc_glass == 1, "more_contrast_now() must emit high-contrast frosted glass")
+
+  // Reduce Transparency (glass_solid) -> highest priority, 0 glass instances
+  ui::set_glass_solid(Some(true))
+  t.frame()
+  debug_assert(count_liquid_glass(t) == 0, "glass_solid must take priority over more_contrast and emit 0 glass")
+
+  t.set_increase_contrast(false)
+  ui::set_glass_solid(None)
+  ui::set_glass_frost(0.0)
+  t.dispose()
+
+  // 3. Real pressed Slider (-16.0, refract=3.0), Segmented (-48.0, refract=9.0),
+  //    and Bottom Tabs (-64.0, refract=9.0) emit their exact droplet_role slot 7 & slot 21 in the final drawlist.
+  let assert_droplet_slot = fn(sc : ui::Scene, exp_slot7 : Double, exp_slot21 : Double, label : String) -> Unit {
+    let mut found = 0
+    let mut k = 0
+    while k < sc.ninst {
+      let b = k * 64
+      if sc.inst[b + 5].to_int() == 6 && sc.inst[b + 7] < 0.0 {
+        debug_assert(
+          (sc.inst[b + 7].to_double() - exp_slot7).abs() < 0.001,
+          "\{label} pressed lens slot 7 must be \{exp_slot7} (got \{sc.inst[b + 7]})",
+        )
+        debug_assert(
+          (sc.inst[b + 21].to_double() - exp_slot21).abs() < 0.05,
+          "\{label} pressed lens slot 21 refraction must be \{exp_slot21} (got \{sc.inst[b + 21]})",
+        )
+        found += 1
+      }
+      k += 1
+    }
+    debug_assert(found == 1, "\{label} pressed must emit exactly 1 droplet lens glass (found \{found})")
+  }
+
+  let sl_v = signals::signal(50.0)
+  let sl_dd = DampedDrag::new(50.0, lo=0.0, hi=100.0, held_scale=slider_thumb_held_scale)
+  let t_sl = lg_case(fn(p : view::View) -> Unit {
+    let _ = p.box(fn(b : view::View) -> Unit {
+      b.width(view::Live::Is(Some(240.0)))
+      let _ = liquid_slider_node(b, fn() { sl_v.get() }, fn(v) { sl_v.set(v) }, fn() { "Role Slider" }, drag=sl_dd)
+    })
+  })
+  sl_dd.press()
+  t_sl.run_shown(springs_out)
+  assert_droplet_slot(t_sl.scene(), -16.0, 9.0, "Slider")
+  t_sl.dispose()
+
+  let seg_i = signals::signal(0)
+  let seg_dd = DampedDrag::new(0.0, lo=0.0, hi=2.0, held_scale=ctrl_seg_held_scale)
+  let t_seg = lg_case(fn(p : view::View) -> Unit {
+    let _ = liquid_segmented_node(
+      p,
+      fn() { ["One", "Two", "Three"] },
+      fn() { seg_i.get() },
+      fn(i) { seg_i.set(i) },
+      width=240.0,
+      drag=seg_dd,
+    )
+  })
+  seg_dd.press()
+  t_seg.run_shown(springs_out)
+  assert_droplet_slot(t_seg.scene(), -48.0, 9.0, "Segmented")
+  t_seg.dispose()
+
+  let tab_i = signals::signal(0)
+  let tab_dd = DampedDrag::new(0.0, lo=0.0, hi=2.0, held_scale=1.16)
+  let t_tab = lg_case(fn(p : view::View) -> Unit {
+    let _ = p.box(fn(b : view::View) -> Unit {
+      b.width(view::Live::Is(Some(300.0)))
+      let _ = liquid_bottom_tabs_node(
+        b,
+        ["Home", "Search", "Profile"],
+        fn() { tab_i.get() },
+        fn(i) { tab_i.set(i) },
+        label="Role Tabs",
+        drag=tab_dd,
+      )
+    })
+  })
+  tab_dd.press()
+  t_tab.run_shown(springs_out)
+  assert_droplet_slot(t_tab.scene(), -64.0, 13.5, "BottomTabs")
+  t_tab.dispose()
+}
+
+test "lg_held_droplets_shadow_free_and_regular_bar_keeps_shadow" {
+  ui::set_glass_solid(None)
+  ui::set_glass_frost(0.0)
+  for dark in [false, true] {
+    // 1. Real bottom-bar pressed Tab: pressed lens (slot 7 == -64.0) emits calibrated iOS 27 grounding shadow,
+    //    while the Regular bottom bar body keeps its original outer shadow.
+    let tab_i = signals::signal(0)
+    let tab_dd = DampedDrag::new(0.0, lo=0.0, hi=2.0, held_scale=1.16)
+    let t_tab = lg_case(
+      fn(p : view::View) -> Unit {
+        let _ = p.box(fn(b : view::View) -> Unit {
+          b.width(view::Live::Is(Some(300.0)))
+          let _ = liquid_bottom_tabs_node(
+            b,
+            ["Home", "Search", "Profile"],
+            fn() { tab_i.get() },
+            fn(i) { tab_i.set(i) },
+            label="Shadow Tabs",
+            drag=tab_dd,
+          )
+        })
+      },
+      dark=dark,
+    )
+    tab_dd.press()
+    t_tab.run_shown(springs_out)
+    let mut bar_regular_shadows = 0
+    let mut lens_droplet_seen = 0
+    for d in t_tab.drawn() {
+      match d.glass {
+        Some(g) => {
+          if g.droplet_role == 4 {
+            lens_droplet_seen += 1
+            let exp_sh = if dark { (16.0, 7.0, 0x00000038L) } else { (14.0, 6.0, 0x00000012L) }
+            debug_assert(
+              (d.shadow.0 - exp_sh.0).abs() < 0.05 && (d.shadow.1 - exp_sh.1).abs() < 0.05 && d.shadow.2 == exp_sh.2,
+              "pressed Tab lens must emit calibrated grounding shadow (dark=\{dark}), got (\{d.shadow.0}, \{d.shadow.1}, \{d.shadow.2})",
+            )
+          } else {
+            debug_assert(
+              d.shadow.0 > 0.0,
+              "bottom bar Regular glass body must keep its outer shadow (dark=\{dark})",
+            )
+            bar_regular_shadows += 1
+          }
+        }
+        None => ()
+      }
+    }
+    debug_assert(lens_droplet_seen == 1, "expected 1 pressed Tab droplet lens (dark=\{dark})")
+    debug_assert(bar_regular_shadows == 1, "expected 1 Regular bottom bar with outer shadow (dark=\{dark})")
+    // Verify drawlist directly: slot 7 == -64.0 lens present, and total kind==2 shadow instances == 2 (bar + lifted lens).
+    let sc = t_tab.scene()
+    let mut shadow_insts = 0
+    let mut lens_insts = 0
+    let mut k = 0
+    while k < sc.ninst {
+      let b = k * 64
+      let kind = sc.inst[b + 5].to_int()
+      if kind == 2 {
+        shadow_insts += 1
+      } else if kind == 6 && (sc.inst[b + 7] - (-64.0)).abs() < 0.001 {
+        lens_insts += 1
+      }
+      k += 1
+    }
+    debug_assert(lens_insts == 1, "drawlist must contain pressed Tab lens slot 7 == -64.0 (dark=\{dark})")
+    debug_assert(shadow_insts == 2, "drawlist must contain Regular bar shadow + lifted Tab lens grounding shadow (dark=\{dark}, got \{shadow_insts})")
+    t_tab.dispose()
+
+    // 2. Pressed Toggle, Slider, Segmented, and liquid_lens_overlay_node emit 0 outer shadows; the pressed Slider's
+    //    droplet darkens the card only through its blurred bezel-ring node (iOS 27 UISlider), not a drop shadow.
+    let sw_on = signals::signal(true)
+    let sw_dd = DampedDrag::new(1.0, lo=0.0, hi=1.0, held_scale=thumb_held_scale)
+    let sl_v = signals::signal(50.0)
+    let sl_dd = DampedDrag::new(50.0, lo=0.0, hi=100.0, held_scale=slider_thumb_held_scale)
+    let seg_i = signals::signal(0)
+    let seg_dd = DampedDrag::new(0.0, lo=0.0, hi=2.0, held_scale=ctrl_seg_held_scale)
+    let ov_sig = signals::signal(1.0)
+    let t_ctrl = lg_case(
+      fn(p : view::View) -> Unit {
+        liquid_toggle_node(p, fn() { sw_on.get() }, fn(v) { sw_on.set(v) }, fn() { "SW" }, drag=sw_dd)
+        p.box(fn(b : view::View) -> Unit {
+          b.width(view::Live::Is(Some(240.0)))
+          let _ = liquid_slider_node(b, fn() { sl_v.get() }, fn(v) { sl_v.set(v) }, fn() { "SL" }, drag=sl_dd)
+        })
+        liquid_segmented_node(
+          p,
+          fn() { ["One", "Two", "Three"] },
+          fn() { seg_i.get() },
+          fn(i) { seg_i.set(i) },
+          width=240.0,
+          drag=seg_dd,
+        )
+        liquid_lens_overlay_node(p, fn() { ov_sig.get() }, fn() { 38.0 }, width=fn() { 80.0 }, active=fn() { true })
+      },
+      dark=dark,
+    )
+    sw_dd.press()
+    sl_dd.press()
+    seg_dd.press()
+    t_ctrl.run_shown(springs_out)
+    // Every pressed droplet glass node (Roles 1..4) must carry shadow_none; only Segmented's
+    // resting Regular glass track may emit 1 outer shadow.
+    let mut droplets_seen = 0
+    for d in t_ctrl.drawn() {
+      match d.glass {
+        Some(g) => {
+          if g.droplet_role >= 1 && g.droplet_role <= 4 {
+            droplets_seen += 1
+            debug_assert(
+              d.shadow.0 == 0.0 && d.shadow.1 == 0.0 && d.shadow.2 == 0L,
+              "pressed droplet role=\{g.droplet_role} must emit shadow_none (dark=\{dark})",
+            )
+            debug_assert(
+              (g.tint & 0xFFL) == 0L && g.spot is None && (g.saturation - 1.0).abs() < 1.0e-9,
+              "droplet role=\{g.droplet_role} must keep tint alpha==0, spot==None, saturation==1.0 (dark=\{dark})",
+            )
+          }
+        }
+        None => ()
+      }
+    }
+    debug_assert(droplets_seen == 4, "expected 4 pressed droplet lenses (Switch/Slider/Segmented/overlay), got \{droplets_seen}")
+    // Each pressed droplet's shadow is its bezel ring's (iOS 27), cast by a blurred node under its glass, never an
+    // outer drop shadow: exactly 1 ring each for Slider, Switch and Segmented.
+    debug_assert(slider_held_rings(t_ctrl) == 1, "pressed Slider must draw exactly 1 bezel-ring shadow (dark=\{dark})")
+    debug_assert(droplet_rings(t_ctrl, toggle_droplet_ring) == 1, "pressed Switch must draw exactly 1 bezel-ring shadow (dark=\{dark})")
+    debug_assert(droplet_rings(t_ctrl, seg_droplet_ring) == 1, "pressed Segmented must draw exactly 1 bezel-ring shadow (dark=\{dark})")
+    let sc_c = t_ctrl.scene()
+    let mut ctrl_shadows = 0
+    let mut kc = 0
+    while kc < sc_c.ninst {
+      let b = kc * 64
+      if sc_c.inst[b + 5].to_int() == 2 && sc_c.inst[b + 11] > 0.001 {
+        ctrl_shadows += 1
+      }
+      kc += 1
+    }
+    debug_assert(ctrl_shadows == 1, "only Segmented Regular track should emit 1 outer shadow; all 4 pressed droplets emit 0 (dark=\{dark}, got \{ctrl_shadows})")
+    t_ctrl.dispose()
+
+    // 3. liquid_collapsible_tabs_node pressed state: pressed Tab lens (slot 7 == -64.0) emits shadow_none
+    //    while expanded tab bar & trailing action orb keep their Regular shadows.
+    let ctab_sel = signals::signal(0)
+    let ctab_min = signals::signal(false)
+    let t_ctab = lg_case(
+      fn(p : view::View) -> Unit {
+        let _ = liquid_collapsible_tabs_node(
+          p,
+          ["Home", "Browse", "Radio"],
+          fn() { ctab_sel.get() },
+          fn(i) { ctab_sel.set(i) },
+          fn() { ctab_min.get() },
+          fn() { ctab_min.set(false) },
+          fn() { () },
+          expanded_width=260.0,
+        )
+      },
+      dark=dark,
+    )
+    t_ctab.run_shown(springs_out)
+    // Find the expanded tab bar rect (widest glass node) and press & hold > 200ms on first tab
+    let mut bar_x = 40.0
+    let mut bar_y = 40.0
+    let mut best_w = 0.0
+    for d in t_ctab.drawn_glass() {
+      if d.2 > best_w {
+        best_w = d.2
+        bar_x = d.0 + 36.0
+        bar_y = d.1 + d.3 / 2.0
+      }
+    }
+    t_ctab.press_at(bar_x, bar_y)
+    t_ctab.run_for(260.0)
+    t_ctab.run_shown(springs_out)
+    let mut ctab_lens_seen = 0
+    for d in t_ctab.drawn() {
+      match d.glass {
+        Some(g) => {
+          if g.droplet_role == 4 {
+            ctab_lens_seen += 1
+            let exp_sh = if dark { (16.0, 7.0, 0x00000038L) } else { (14.0, 6.0, 0x00000012L) }
+            debug_assert(
+              (d.shadow.0 - exp_sh.0).abs() < 0.05 && (d.shadow.1 - exp_sh.1).abs() < 0.05 && d.shadow.2 == exp_sh.2,
+              "collapsible tabs pressed lens must emit calibrated grounding shadow (dark=\{dark}), got (\{d.shadow.0}, \{d.shadow.1}, \{d.shadow.2})",
+            )
+          }
+        }
+        None => ()
+      }
+    }
+    debug_assert(ctab_lens_seen == 1, "expected 1 pressed collapsible tab lens (dark=\{dark}, got \{ctab_lens_seen})")
+    let sc_ct = t_ctab.scene()
+    let mut ctab_shadows = 0
+    let mut ctab_lens_inst = 0
+    let mut kct = 0
+    while kct < sc_ct.ninst {
+      let b = kct * 64
+      let kind = sc_ct.inst[b + 5].to_int()
+      if kind == 2 && sc_ct.inst[b + 11] > 0.001 {
+        ctab_shadows += 1
+      } else if kind == 6 && (sc_ct.inst[b + 7] - (-64.0)).abs() < 0.001 {
+        ctab_lens_inst += 1
+      }
+      kct += 1
+    }
+    debug_assert(ctab_lens_inst == 1, "collapsible tabs drawlist must contain pressed lens slot 7 == -64.0 (dark=\{dark})")
+    debug_assert(ctab_shadows == 3, "collapsible tabs drawlist must contain bar + action orb + lifted lens shadows (3) (dark=\{dark}, got \{ctab_shadows})")
+    t_ctab.dispose()
+  }
+}
+
+// The Slider's resting thumb drop shadow strength (alpha byte, 0 when none drawn).
+fn slider_rest_shadow_alpha(t : ui::Tester) -> Int {
+  let mut n = 0
+  let mut a = 0
+  for d in t.drawn() {
+    let (b, dy, c) = d.shadow
+    if (c & 0xFFL) > 0L && b == slider_thumb_shadow_blur && dy == slider_thumb_shadow_dy && (c >> 8) == 0L {
+      n += 1
+      a = (c & 0xFFL).to_int()
+    }
+  }
+  debug_assert(n <= 1, "slider must draw at most 1 resting thumb shadow")
+  a
+}
+
+// The Slider's held bezel-ring shadow strength (its alpha byte as drawn, 0 when none).
+fn slider_ring_alpha(t : ui::Tester) -> Int {
+  let (n, a, _) = droplet_ring_parts(t, slider_droplet_ring)
+  debug_assert(n <= 1, "slider must draw at most 1 bezel-ring shadow")
+  a
+}
+
+test "lg_slider_held_ring_blurs_only_while_its_edge_is_drawn" {
+  // Across every press, the ring's edge and its blur are on together: an edge whose alpha byte rounds to 0 is not
+  // drawn, and a blurred node that draws nothing must not open a blur layer.
+  for dark in [false, true] {
+    let mut faint = 0
+    let mut i = 0
+    while i <= 1000 {
+      let press = i.to_double() / 1000.0
+      let (w, c) = lg_droplet_ring_edge(slider_droplet_ring, press, dark)
+      let shown = (c & 0xFFL) != 0L
+      debug_assert(shown == (w > 0.0), "ring width must be 0 exactly when its alpha byte is 0 (dark=\{dark}, press=\{press})")
+      if !shown && press > 0.15 {
+        faint += 1
+      }
+      i += 1
+    }
+    debug_assert(faint > 0, "expected a faint press range past 0.15 whose ring rounds to alpha 0 (dark=\{dark})")
+  }
+  ui::set_glass_solid(None)
+  for dark in [false, true] {
+    let v = signals::signal(50.0)
+    let dd = DampedDrag::new(50.0, lo=0.0, hi=100.0, held_scale=slider_thumb_held_scale)
+    let t = lg_case(
+      fn(p : view::View) -> Unit {
+        p.box(fn(b : view::View) -> Unit {
+          b.width(280.0)
+          liquid_slider_node(b, fn() { v.get() }, fn(x : Double) -> Unit { v.set(x) }, fn() { "Brightness" }, drag=dd)
+        })
+      },
+      dark=dark,
+    )
+    t.run_for(springs_out)
+    dd.press()
+    let mut frames = 0
+    while frames < 40 {
+      t.run_for(a_frame)
+      let (_, tied) = droplet_ring_alpha(t, slider_droplet_ring)
+      debug_assert(tied, "ring blur must be on exactly while its edge is drawn (dark=\{dark}, frame \{frames})")
+      frames += 1
+    }
+    t.dispose()
+  }
+}
+
+fn slider_held_rings(t : ui::Tester) -> Int {
+  droplet_rings(t, slider_droplet_ring)
+}
+
+// `ring`'s shadows as drawn: how many show (its node, a point at its holder's middle edged in plain black at its
+// width, faded by that holder), the strongest one's alpha byte, and whether each blur layer opened at its blur is
+// a holder of one that shows. A holder is told by the ring node at its middle, so the Slider's and the Switch's rings
+// (the same blur, different widths) are never counted as each other's, and a blur over a hidden ring is caught.
+fn droplet_ring_parts(t : ui::Tester, ring : DropletRing) -> (Int, Int, Bool) {
+  let drawn = t.drawn()
+  let mut rings = 0
+  let mut a = 0
+  for d in drawn {
+    if d.edge == (ring.width, black) && d.alpha > 0.0 {
+      rings += 1
+      a = dmax(a.to_double(), (d.alpha * 255.0).round()).to_int()
+    }
+  }
+  let mut tied = true
+  for h in drawn {
+    if h.blur != ring.blur || h.w <= 0.0 {
+      continue
+    }
+    let cx = h.x + h.w / 2.0
+    let cy = h.y + h.h / 2.0
+    for r in drawn {
+      if r.w == 0.0 && r.h == 0.0 && (r.x - cx).abs() < 0.01 && (r.y - cy).abs() < 0.01 {
+        // (a held droplet's own ring shows: fine; another ring's, of another width: not this one's; a hidden one's
+        // (no edge or no strength) under an open blur: a blur over nothing)
+        if r.edge.0 == ring.width && r.edge.1 == black {
+          if !(r.alpha > 0.0) {
+            tied = false
+          }
+        } else if r.edge.0 == 0.0 || !(r.alpha > 0.0) {
+          tied = false
+        }
+      }
+    }
+  }
+  (rings, a, tied)
+}
+
+// How many bezel-ring shadows of `ring` show.
+fn droplet_rings(t : ui::Tester, ring : DropletRing) -> Int {
+  let (n, _, _) = droplet_ring_parts(t, ring)
+  n
+}
+
+// The strongest bezel-ring shadow of `ring` shown (alpha byte, 0 when none), and whether no blur layer at its blur is
+// open over a ring that is not drawn.
+fn droplet_ring_alpha(t : ui::Tester, ring : DropletRing) -> (Int, Bool) {
+  let (_, a, tied) = droplet_ring_parts(t, ring)
+  (a, tied)
+}
+
+test "lg_toggle_and_segmented_held_droplets_cast_their_bezel_ring_shadow_like_ios" {
+  ui::set_glass_solid(None)
+  for dark in [false, true] {
+    let on = signals::signal(true)
+    let sw_dd = DampedDrag::new(1.0, lo=0.0, hi=1.0, held_scale=thumb_held_scale)
+    let seg_i = signals::signal(0)
+    let seg_dd = DampedDrag::new(0.0, lo=0.0, hi=2.0, held_scale=ctrl_seg_held_scale)
+    let t = lg_case(
+      fn(p : view::View) -> Unit {
+        surface_section_node(p, fn(c : view::View) -> Unit {
+          liquid_toggle_node(c, fn() { on.get() }, fn(v) { on.set(v) }, fn() { "SW" }, drag=sw_dd)
+        })
+        surface_section_node(p, fn(c : view::View) -> Unit {
+          liquid_segmented_node(c, fn() { ["One", "Two", "Three"] }, fn() { seg_i.get() }, fn(i) { seg_i.set(i) }, width=240.0, drag=seg_dd)
+        })
+      },
+      dark=dark,
+    )
+    t.run_for(springs_out)
+    for ring in [toggle_droplet_ring, seg_droplet_ring] {
+      debug_assert(droplet_rings(t, ring) == 0, "resting controls draw no bezel-ring shadow (dark=\{dark})")
+    }
+    let full = fn(ring : DropletRing) -> Int { (alpha(black, if dark { ring.alpha_dark } else { ring.alpha }) & 0xFFL).to_int() }
+    // Press and hold both: each ring fades in one way, never jumping, its blur on exactly while it is drawn.
+    sw_dd.press()
+    seg_dd.press()
+    let mut last_sw = 0
+    let mut last_seg = 0
+    let mut i = 0
+    while i < 60 {
+      t.run_for(a_frame)
+      let (a_sw, tied_sw) = droplet_ring_alpha(t, toggle_droplet_ring)
+      let (a_seg, tied_seg) = droplet_ring_alpha(t, seg_droplet_ring)
+      debug_assert(tied_sw && tied_seg, "a ring blurs exactly while it is drawn (dark=\{dark}, frame \{i})")
+      debug_assert(a_sw >= last_sw && a_seg >= last_seg, "rings only fade in while lifting (dark=\{dark}, frame \{i})")
+      debug_assert(a_sw - last_sw <= full(toggle_droplet_ring) / 2 + 1 && a_seg - last_seg <= full(seg_droplet_ring) / 2 + 1, "rings must not jump in (dark=\{dark}, frame \{i})")
+      last_sw = a_sw
+      last_seg = a_seg
+      i += 1
+    }
+    debug_assert(last_sw == full(toggle_droplet_ring) && last_seg == full(seg_droplet_ring), "held droplets cast their full rings (dark=\{dark})")
+    debug_assert(droplet_rings(t, toggle_droplet_ring) == 1 && droplet_rings(t, seg_droplet_ring) == 1, "each held droplet casts exactly 1 ring (dark=\{dark})")
+    for d in t.drawn() {
+      match d.glass {
+        Some(g) =>
+        if g.droplet_role == 2 || g.droplet_role == 3 {
+          debug_assert(d.shadow == shadow_none, "the droplet glass itself stays shadow-free (role \{g.droplet_role}, dark=\{dark})")
+        }
+        None => ()
+      }
+    }
+    assert_apple_ui(t, label="held toggle + segmented rings (dark=\{dark})")
+    // Let go: each ring fades out one way, never jumping, and is gone once settled.
+    sw_dd.release()
+    seg_dd.release()
+    i = 0
+    while i < 60 {
+      t.run_for(a_frame)
+      let (a_sw, tied_sw) = droplet_ring_alpha(t, toggle_droplet_ring)
+      let (a_seg, tied_seg) = droplet_ring_alpha(t, seg_droplet_ring)
+      debug_assert(tied_sw && tied_seg, "a ring blurs exactly while it is drawn (dark=\{dark}, settling frame \{i})")
+      debug_assert(a_sw <= last_sw && a_seg <= last_seg, "rings only fade out while settling (dark=\{dark}, frame \{i})")
+      debug_assert(last_sw - a_sw <= full(toggle_droplet_ring) / 2 + 1 && last_seg - a_seg <= full(seg_droplet_ring) / 2 + 1, "rings must not jump out (dark=\{dark}, frame \{i})")
+      last_sw = a_sw
+      last_seg = a_seg
+      i += 1
+    }
+    t.run_for(springs_out)
+    debug_assert(droplet_rings(t, toggle_droplet_ring) == 0 && droplet_rings(t, seg_droplet_ring) == 0, "settled controls draw no ring (dark=\{dark})")
+    t.dispose()
+  }
+}
+
+test "lg_slider_rest_shadow_hands_over_to_bezel_ring_shadow_like_ios_and_never_drops_out" {
+  ui::set_glass_solid(None)
+  let rest_full = (alpha(black, slider_thumb_shadow_alpha) & 0xFFL).to_int()
+  for dark in [false, true] {
+    let ring_full = (alpha(black, (if dark { slider_held_ring_alpha_dark } else { slider_held_ring_alpha })) & 0xFFL).to_int()
+    let v = signals::signal(50.0)
+    let t = lg_case(
+      fn(p : view::View) -> Unit {
+        surface_section_node(p, fn(c : view::View) -> Unit {
+          c.box(fn(b : view::View) -> Unit {
+            b.width(280.0)
+            liquid_slider_node(b, fn() { v.get() }, fn(x : Double) -> Unit { v.set(x) }, fn() { "Brightness" })
+          })
+        })
+      },
+      dark=dark,
+    )
+    t.run_for(springs_out)
+    // 1. Rest: the white knob has no stroke and one soft drop shadow (iOS 27 UISlider); no ring yet.
+    debug_assert(slider_rest_shadow_alpha(t) == rest_full, "resting slider thumb must draw the full rest shadow (dark=\{dark})")
+    debug_assert(slider_ring_alpha(t) == 0, "resting slider must draw no bezel-ring shadow (dark=\{dark})")
+    debug_assert(t.drawn_glass().length() == 0, "resting slider must emit 0 glass (dark=\{dark})")
+    let mut white_knobs = 0
+    for d in t.drawn() {
+      if d.ground == white && (d.w - slider_thumb_w).abs() < 0.5 && (d.h - slider_thumb_h).abs() < 0.5 {
+        white_knobs += 1
+        debug_assert(d.edge.0 == 0.0, "resting white slider knob must have no stroke (dark=\{dark})")
+      }
+    }
+    debug_assert(white_knobs == 1, "expected exactly 1 resting white slider knob (dark=\{dark}, got \{white_knobs})")
+    assert_apple_ui(t, label="slider rest shadow (dark=\{dark})")
+    // 2. Press and hold: the rest shadow fades out while the bezel ring fades in, one way each, never both gone.
+    let sr = require_drawn(t, "Brightness", view::Role::Slider)
+    let cx = sr.x + sr.w / 2.0
+    let cy = sr.y + sr.h / 2.0
+    t.press_at(cx, cy)
+    let mut last_s = rest_full
+    let mut last_r = 0
+    let mut i = 0
+    while i < 60 {
+      t.run_for(a_frame)
+      let s = slider_rest_shadow_alpha(t)
+      let r = slider_ring_alpha(t)
+      debug_assert(s <= last_s && r >= last_r, "lifting must only fade the rest shadow out and the ring in (dark=\{dark}, frame \{i})")
+      debug_assert(last_s - s <= rest_full / 2 + 1 && r - last_r <= ring_full / 2 + 1, "shadows must not jump while lifting (dark=\{dark}, frame \{i})")
+      debug_assert(s * ring_full + r * rest_full >= rest_full * ring_full * 9 / 10, "rest shadow + ring must never drop out while lifting (dark=\{dark}, frame \{i}: \{s}, \{r})")
+      last_s = s
+      last_r = r
+      i += 1
+    }
+    debug_assert(last_s == 0 && last_r == ring_full, "held slider must show only the full bezel-ring shadow (dark=\{dark})")
+    debug_assert(slider_held_rings(t) == 1, "held slider must draw exactly 1 bezel-ring node (dark=\{dark})")
+    debug_assert(t.drawn_glass().length() == 1, "held slider must mount 1 lens glass (dark=\{dark})")
+    for d in t.drawn() {
+      match d.glass {
+        Some(g) =>
+        if g.droplet_role == 1 {
+          debug_assert(d.shadow == shadow_none, "the droplet glass itself stays shadow-free (dark=\{dark})")
+        }
+        None => ()
+      }
+    }
+    // 3. Release: back the same way, never both gone, never jumping.
+    t.release(cx, cy)
+    i = 0
+    while i < 60 {
+      t.run_for(a_frame)
+      let s = slider_rest_shadow_alpha(t)
+      let r = slider_ring_alpha(t)
+      debug_assert(s >= last_s && r <= last_r, "settling must only fade the ring out and the rest shadow in (dark=\{dark}, frame \{i})")
+      debug_assert(s - last_s <= rest_full / 2 + 1 && last_r - r <= ring_full / 2 + 1, "shadows must not jump while settling (dark=\{dark}, frame \{i})")
+      debug_assert(s * ring_full + r * rest_full >= rest_full * ring_full * 9 / 10, "rest shadow + ring must never drop out while settling (dark=\{dark}, frame \{i}: \{s}, \{r})")
+      last_s = s
+      last_r = r
+      i += 1
+    }
+    t.run_for(springs_out)
+    debug_assert(slider_rest_shadow_alpha(t) == rest_full && slider_ring_alpha(t) == 0, "settled slider thumb must regain its rest shadow and drop the ring (dark=\{dark})")
+    t.dispose()
+  }
+}
+
+test "lg_slider_droplet_jelly_stretches_while_speeding_squashes_after_stopping_and_settles_like_ios" {
+  ui::set_glass_solid(None)
+  let v = signals::signal(85.0)
+  let t = lg_case(fn(p : view::View) -> Unit {
+    p.box(fn(b : view::View) -> Unit {
+      b.width(273.0)
+      liquid_slider_node(b, fn() { v.get() }, fn(x : Double) -> Unit { v.set(x) }, fn() { "S" })
+    })
+  })
+  t.run_for(springs_out)
+  let sr = require_drawn(t, "S", view::Role::Slider)
+  let cy = sr.y + sr.h / 2.0
+  let mut x = sr.x + 19.0 + (sr.w - 38.0) * 0.85
+  t.press_at(x, cy)
+  t.run_for(800.0)
+  let g0 = t.drawn_glass()
+  debug_assert(g0.length() == 1, "held slider shows 1 droplet")
+  let (rest_w, rest_h) = (g0[0].2, g0[0].3)
+  // 1. ~480pt/s to the left for 160pt: it stretches (wider, flatter), its area about kept.
+  let mut max_w = 0.0
+  let mut min_h = 1000.0
+  let mut i = 0
+  while i < 20 {
+    x = x - 8.0
+    t.move_to(x, cy)
+    t.run_for(a_frame)
+    let g = t.drawn_glass()
+    max_w = dmax(max_w, g[0].2)
+    min_h = dmin(min_h, g[0].3)
+    debug_assert(((g[0].2 * g[0].3) / (rest_w * rest_h) - 1.0).abs() < 0.03, "the jelly keeps the droplet's area (frame \{i})")
+    i += 1
+  }
+  debug_assert(max_w > rest_w + 3.0 && min_h < rest_h - 2.0, "speeding up stretches the droplet (W \{max_w} vs \{rest_w}, H \{min_h} vs \{rest_h})")
+  // 2. The finger stops: it squashes past round (narrower, taller), then settles back within a motion's budget.
+  let mut min_w = 1000.0
+  let mut max_h = 0.0
+  let mut ms = 0.0
+  while ms < ui::move_most_ms + 300.0 {
+    t.run_for(a_frame)
+    ms += a_frame
+    let g = t.drawn_glass()
+    min_w = dmin(min_w, g[0].2)
+    max_h = dmax(max_h, g[0].3)
+  }
+  debug_assert(min_w < rest_w - 3.0 && max_h > rest_h + 2.0, "stopping squashes the droplet past round (W \{min_w}, H \{max_h})")
+  let g1 = t.drawn_glass()
+  debug_assert((g1[0].2 - rest_w).abs() < 0.3 && (g1[0].3 - rest_h).abs() < 0.3, "the jelly settles back to the held droplet (\{g1[0].2} x \{g1[0].3} vs \{rest_w} x \{rest_h})")
+  // 3. Flung into the right end and stopped there: the rebound never reaches past where the droplet comes to rest.
+  let mut i2 = 0
+  while i2 < 16 {
+    x = x + 14.0
+    t.move_to(x, cy)
+    t.run_for(a_frame)
+    i2 += 1
+  }
+  let mut max_right = 0.0
+  ms = 0.0
+  while ms < ui::move_most_ms + 300.0 {
+    t.run_for(a_frame)
+    ms += a_frame
+    let g = t.drawn_glass()
+    max_right = dmax(max_right, g[0].0 + g[0].2)
+  }
+  let gr = t.drawn_glass()
+  debug_assert(max_right <= gr[0].0 + gr[0].2 + 0.5, "the rebound at the track's end stays within the resting droplet (\{max_right} vs \{gr[0].0 + gr[0].2})")
+  t.release(x, cy)
+  t.run_for(springs_out)
+  t.assert_idle()
+  t.dispose()
+}
+
+test "lg_slider_droplet_jelly_stays_smooth_under_a_jittery_finger" {
+  ui::set_glass_solid(None)
+  let v = signals::signal(85.0)
+  let t = lg_case(fn(p : view::View) -> Unit {
+    p.box(fn(b : view::View) -> Unit {
+      b.width(273.0)
+      liquid_slider_node(b, fn() { v.get() }, fn(x : Double) -> Unit { v.set(x) }, fn() { "S" })
+    })
+  })
+  t.run_for(springs_out)
+  let sr = require_drawn(t, "S", view::Role::Slider)
+  let cy = sr.y + sr.h / 2.0
+  let x0 = sr.x + 19.0 + (sr.w - 38.0) * 0.85
+  t.press_at(x0, cy)
+  t.run_for(800.0)
+  // ~300pt/s to the left for 0.5s, each sample off by up to ±0.5pt, then held still.
+  let ws : Array[Double] = []
+  let hs : Array[Double] = []
+  let mut i = 0
+  while i < 30 + 50 {
+    if i < 30 {
+      let jitter = ((i * 7919) % 11 - 5).to_double() / 10.0
+      t.move_to(x0 - 5.0 * (i + 1).to_double() + jitter, cy)
+    }
+    t.run_for(a_frame)
+    let g = t.drawn_glass()
+    ws.push(g[0].2)
+    hs.push(g[0].3)
+    i += 1
+  }
+  // Its width and height swing smoothly: stretch, ease back, squash past round, settle (a few turns at most), never
+  // a frame-to-frame sawtooth.
+  let turns = fn(xs : Array[Double]) -> Int {
+    let mut n = 0
+    let mut last = 0.0
+    let mut k = 1
+    while k < xs.length() {
+      let d = xs[k] - xs[k - 1]
+      if d.abs() > 0.05 {
+        if last != 0.0 && (d > 0.0) != (last > 0.0) {
+          n += 1
+        }
+        last = d
+      }
+      k += 1
+    }
+    n
+  }
+  debug_assert(turns(ws) <= 4, "droplet width must not shiver under a jittery finger (\{turns(ws)} turns)")
+  debug_assert(turns(hs) <= 4, "droplet height must not shiver under a jittery finger (\{turns(hs)} turns)")
+  t.release(x0 - 150.0, cy)
+  t.run_for(springs_out)
+  t.assert_idle()
+  t.dispose()
+}
+
+// How many nodes the window drew as kept (ride) in each of `frames` frames, each a change outside the controls' card
+// (the cumulative paint work's `copied`, per frame).
+fn kept_per_frame(t : ui::Tester, poke : signals::Signal[Int], frames : Int) -> Int {
+  // (a few frames first: what holds others is kept once it has been gone through unchanged)
+  for _ in 0..<4 {
+    poke.set(poke.untracked() + 1)
+    t.frame()
+  }
+  let mut least = 1000000
+  for _ in 0..<frames {
+    let was = ui::view_paint_work_now().copied
+    poke.set(poke.untracked() + 1)
+    t.frame()
+    least = dmin(least.to_double(), (ui::view_paint_work_now().copied - was).to_double()).to_int()
+  }
+  least
+}
+
+test "lg_droplet_ring_cuts_out_only_while_drawn_so_a_touched_controls_card_is_kept_again" {
+  // A cut out (View::clip_out) takes its node and every holder out of the kept drawing: a Slider and a Switch let go
+  // must leave none behind, or their card is drawn anew each frame for good once touched.
+  ui::set_glass_solid(None)
+  for dark in [false, true] {
+    let v = signals::signal(50.0)
+    let on = signals::signal(true)
+    let poke = signals::signal(0)
+    let t = lg_case(
+      fn(p : view::View) -> Unit {
+        p.box(fn(b : view::View) -> Unit {
+          b.width(40.0).height(20.0).ground(fn() { if poke.get() % 2 == 0 { 0xFF0000FFL } else { 0x00FF00FFL } })
+        })
+        surface_section_node(p, fn(c : view::View) -> Unit {
+          c.box(fn(b : view::View) -> Unit {
+            b.width(280.0)
+            liquid_slider_node(b, fn() { v.get() }, fn(x : Double) -> Unit { v.set(x) }, fn() { "Brightness" })
+          })
+          liquid_toggle_node(c, fn() { on.get() }, fn(x) { on.set(x) }, fn() { "SW" })
+        })
+      },
+      dark=dark,
+    )
+    t.run_for(springs_out)
+    let kept0 = kept_per_frame(t, poke, 4)
+    debug_assert(kept0 > 0, "the untouched card is drawn as kept (dark=\{dark})")
+    debug_assert(view::clip_outs_kept().length() == 0, "resting controls cut nothing out (dark=\{dark})")
+    let names = ["Brightness", "SW"]
+    let roles = [view::Role::Slider, view::Role::Switch]
+    for k in 0..<2 {
+      let name = names[k]
+      let r = require_drawn(t, name, roles[k])
+      t.press_at(r.x + r.w / 2.0, r.y + r.h / 2.0)
+      t.run_for(500.0)
+      debug_assert(view::clip_outs_kept().length() == 1, "a held droplet cuts itself out of its ring (\{name}, dark=\{dark})")
+      t.release(r.x + r.w / 2.0, r.y + r.h / 2.0)
+      t.run_for(springs_out)
+      debug_assert(view::clip_outs_kept().length() == 0, "a droplet let go cuts nothing out once settled (\{name}, dark=\{dark})")
+    }
+    let kept1 = kept_per_frame(t, poke, 4)
+    debug_assert(kept1 >= kept0, "the touched controls' card is drawn as kept again (\{kept1} vs \{kept0} nodes a frame, dark=\{dark})")
+    t.dispose()
+  }
+}
+
+test "lg_slider_jelly_stops_with_the_droplet_and_is_never_kicked_once_it_is_gone" {
+  ui::set_glass_solid(None)
+  // 1. Let go mid-drag: no "it has stopped" kick is left due, and the jelly is still once the droplet is down.
+  let v = signals::signal(85.0)
+  let dd = DampedDrag::new(85.0, lo=0.0, hi=100.0, held_scale=slider_thumb_held_scale)
+  let t = lg_case(fn(p : view::View) -> Unit {
+    p.box(fn(b : view::View) -> Unit {
+      b.width(273.0)
+      liquid_slider_node(b, fn() { v.get() }, fn(x : Double) -> Unit { v.set(x) }, fn() { "S" }, drag=dd)
+    })
+  })
+  t.run_for(springs_out)
+  let sr = require_drawn(t, "S", view::Role::Slider)
+  let cy = sr.y + sr.h / 2.0
+  let mut x = sr.x + 19.0 + (sr.w - 38.0) * 0.85
+  t.press_at(x, cy)
+  t.run_for(800.0)
+  for _ in 0..<10 {
+    x = x - 8.0
+    t.move_to(x, cy)
+    t.run_for(a_frame)
+  }
+  t.release(x, cy)
+  debug_assert(dd.jelly_still.v is None, "letting go calls off the pending stop kick")
+  let down_end = dd.press_w.end()
+  t.run_for(springs_out)
+  debug_assert(!dd.jelly_w.goes_at(down_end) && dd.jelly_w.value_at(down_end) == 0.0, "the jelly is still once the droplet is down (\{dd.jelly_w.end()} vs \{down_end})")
+  t.assert_idle()
+  // 2. The droplet dropped mid-drag (reduced motion, solid glass): 50ms on, no stop kick deforms it.
+  t.press_at(x, cy)
+  t.run_for(800.0)
+  for _ in 0..<10 {
+    x = x + 8.0
+    t.move_to(x, cy)
+    t.run_for(a_frame)
+  }
+  dd.drop_lens()
+  debug_assert(dd.jelly_still.v is None && dd.last.v is None, "dropping the droplet calls off its stop kick and forgets the finger")
+  // (the finger drags on a little, then stops: nothing it does reaches the jelly of a droplet no longer shown)
+  let mut ms = 0.0
+  while ms < 5.0 * a_frame + lg_jelly_still_ms + 100.0 {
+    if ms < 5.0 * a_frame {
+      x = x + 8.0
+      t.move_to(x, cy)
+    }
+    t.run_for(a_frame)
+    ms += a_frame
+    debug_assert(dd.jelly_w.target() == 0.0 && !dd.jelly_w.goes_at(dd.at().cause_at()), "a dropped droplet's jelly stays still (\{ms}ms)")
+  }
+  t.release(x, cy)
+  t.run_for(springs_out)
+  // 3. Two kicks said at one moment: the second carries on at the first's own speed (its spring's, not a difference
+  // halved by the way's start).
+  let n = dd.at()
+  let now = n.cause_at()
+  dd.jelly_w.go(n, 0.0, jelly_spring(), velocity=0.75)
+  debug_assert(dd.jelly_speed_at(now) == 0.75, "the jelly's speed at a kick's moment is the kick's (\{dd.jelly_speed_at(now)})")
+  dd.jelly_w.go(n, 0.0, jelly_spring(), velocity=dd.jelly_speed_at(now) + 0.25)
+  debug_assert(dd.jelly_speed_at(now) == 1.0, "a second kick at the same moment adds to the first (\{dd.jelly_speed_at(now)})")
+  dd.jelly_w.put(0.0)
+  // 4. A value moved by its owner (not a finger on the droplet) drives no jelly and leaves no stop kick due.
+  v.set(20.0)
+  t.run_for(a_frame)
+  debug_assert(dd.jelly_still.v is None && !dd.jelly_w.goes_at(dd.at().cause_at()), "a value set from outside drives no jelly")
+  t.run_for(springs_out)
+  t.assert_idle()
+  t.dispose()
+}
+
+fn kit_ground_of(t : ui::Tester, id : view::NodeId) -> Int64 {
+  for d in t.drawn() {
+    if d.id == id {
+      return d.ground
+    }
+  }
+  debug_assert(false, "expected the drawn node again")
+  clear
+}
+
+fn kit_words_ink(t : ui::Tester, words : String) -> Int64 {
+  for d in t.drawn() {
+    if d.words == words {
+      return d.ink
+    }
+  }
+  debug_assert(false, "expected drawn words \{words}")
+  clear
+}
+
+test "lg_flat_secondary_button_with_radius_in_a_card_light_and_dark" {
+  ui::set_glass_solid(None)
+  let modes = [false, true]
+  for dark in modes {
+    let tag = if dark { "dark" } else { "light" }
+    let clicks = ui::ref_new(0)
+    let off = signals::signal(false)
+    let t = lg_case(
+      fn(p : view::View) -> Unit {
+        surface_card_node(
+          p,
+          fn(c : view::View) -> Unit {
+            c.box(fn(r : view::View) -> Unit {
+              r.row(true).gap(12.0).lines_up(Some(view::Along::Middle))
+              Button(
+                r,
+                label="Cancel",
+                on_press=fn() -> Unit { clicks.v = clicks.v + 1 },
+                flat=true,
+                secondary=true,
+                radius=7.0,
+                height=28.0,
+                disabled_by=fn() { off.get() },
+              )
+              |> ignore
+              Button(r, label="Save", flat=true, prominent=true, radius=7.0, height=28.0) |> ignore
+              Button(r, label="More", flat=true, height=28.0) |> ignore
+            })
+            |> ignore
+          },
+          radius=12.0,
+          pad=14.0,
+          pad_y=16.0,
+        )
+        |> ignore
+      },
+      dark=dark,
+    )
+    t.run_shown(springs_out)
+    let s = surface_for(dark)
+    let btn = require_drawn(t, "Cancel", view::Role::Button)
+    let pill = require_button_pill(t, btn)
+    debug_assert((btn.h - 36.0).abs() < 0.01, "\{tag}: a 28pt button keeps a 36pt hit height, got \{btn.h}")
+    debug_assert((pill.h - 28.0).abs() < 0.01, "\{tag}: the pill must be 28pt tall, got \{pill.h}")
+    debug_assert((pill.radius - 7.0).abs() < 0.01, "\{tag}: radius=7 must give a 7pt rounded rectangle, got \{pill.radius}")
+    let rest = pill.ground
+    let raised = if dark { s.card_secondary } else { s.card }
+    debug_assert(rest == raised, "\{tag}: secondary rests on the raised paper fill")
+    if dark {
+      debug_assert((pill.edge.0 - hairline_w).abs() < 0.001 && pill.edge.1 == s.separator_strong, "\{tag}: dark secondary draws a 0.5pt separator_strong border")
+      debug_assert(pill.shadow.0 == 0.0 && pill.shadow.2 == shadow_none.2, "\{tag}: dark secondary casts no shadow, got (\{pill.shadow.0}, \{pill.shadow.1}, \{pill.shadow.2})")
+    } else {
+      debug_assert(pill.edge.0 == 0.0, "\{tag}: light secondary fills its whole frame, with no inside border")
+      debug_assert(pill.shadow == (1.0, 0.5, 0x00000033L), "\{tag}: light secondary casts a (1.0, 0.5, 0x00000033) contact shadow, got (\{pill.shadow.0}, \{pill.shadow.1}, \{pill.shadow.2})")
+    }
+    let ink = kit_words_ink(t, "Cancel")
+    let cr = ui::contrast_ratio(ink, over(s.card, rest))
+    debug_assert(cr >= 4.5, "\{tag}: secondary label contrast must reach 4.5:1, got \{cr}")
+    // The other flat buttons keep their own looks: the prominent one takes the radius too, the plain one stays a capsule.
+    let save_pill = require_button_pill(t, require_drawn(t, "Save", view::Role::Button))
+    debug_assert((save_pill.radius - 7.0).abs() < 0.01, "\{tag}: a prominent flat button takes radius too")
+    debug_assert(save_pill.ground != rest, "\{tag}: prominent is not drawn as secondary")
+    let more_pill = require_button_pill(t, require_drawn(t, "More", view::Role::Button))
+    debug_assert((more_pill.radius - 14.0).abs() < 0.01, "\{tag}: without radius a flat button stays a capsule, got \{more_pill.radius}")
+    debug_assert(more_pill.ground != rest, "\{tag}: the plain flat button keeps its own fill, not secondary's")
+    assert_apple_ui(t, label="flat_secondary_button_rest_\{tag}")
+
+    // Hover and press each wash over the rest fill, the label still reading at 4.5:1.
+    let cx = btn.x + btn.w / 2.0
+    let cy = btn.y + btn.h / 2.0
+    t.move_to(cx, cy)
+    t.run_shown(springs_out)
+    let hover = kit_ground_of(t, pill.id)
+    debug_assert(hover != rest, "\{tag}: hover must show on the secondary fill")
+    debug_assert(ui::contrast_ratio(ink, over(s.card, hover)) >= 4.5, "\{tag}: hovered label contrast must reach 4.5:1")
+    t.press_at(cx, cy)
+    t.run_for(200.0)
+    // (the pressed pill springs down to 0.97: found again by its id, not its laid-out box)
+    let pressed = kit_ground_of(t, pill.id)
+    debug_assert(pressed != rest && pressed != hover, "\{tag}: press must show over the hover")
+    debug_assert(ui::contrast_ratio(ink, over(s.card, pressed)) >= 4.5, "\{tag}: pressed label contrast must reach 4.5:1")
+    t.touch(2, cx, cy)
+    t.run_shown(springs_out)
+    let pressed_clicks = clicks.v
+    debug_assert(pressed_clicks >= 1, "\{tag}: releasing the press on the button must press it")
+    t.move_to(btn.x + btn.w + 200.0, btn.y + 200.0)
+    t.run_shown(springs_out)
+    t.tap(cx, cy)
+    t.run_shown(springs_out)
+    debug_assert(clicks.v == pressed_clicks + 1, "\{tag}: a tap must press the secondary button")
+
+    // Disabled: dimmed, no press.
+    off.set(true)
+    t.set_frame_requested(true)
+    t.run_shown(springs_out)
+    let dimmed = require_drawn(t, "Cancel", view::Role::Button)
+    debug_assert(dimmed.alpha < 0.51, "\{tag}: a disabled secondary button is dimmed, got alpha \{dimmed.alpha}")
+    t.tap(cx, cy)
+    t.run_shown(springs_out)
+    debug_assert(clicks.v == pressed_clicks + 1, "\{tag}: a disabled secondary button must not press")
+    assert_apple_ui(t, label="flat_secondary_button_disabled_\{tag}")
+    t.dispose()
+  }
+  set_dark(Some(false))
+}
+
+test "lg_button_radius_applies_to_flat_buttons_only" {
+  ui::set_glass_solid(None)
+  let t = lg_case(fn(p : view::View) -> Unit {
+    p.box(fn(r : view::View) -> Unit {
+      r.row(true).gap(16.0).lines_up(Some(view::Along::Middle))
+      liquid_button_node(r, fn() { "Glass" }, fn() -> Unit { () }, flat=false, radius=7.0) |> ignore
+      liquid_button_node(r, fn() { "Round" }, fn() -> Unit { () }, flat=true, radius=40.0, height=28.0) |> ignore
+    })
+    |> ignore
+  })
+  t.run_shown(springs_out)
+  let glass = require_button_pill(t, require_drawn(t, "Glass", view::Role::Button))
+  debug_assert((glass.radius - 18.0).abs() < 0.01, "a glass button ignores radius and stays a capsule, got \{glass.radius}")
+  let round = require_button_pill(t, require_drawn(t, "Round", view::Role::Button))
+  debug_assert((round.radius - 14.0).abs() < 0.01, "radius is held to height / 2, got \{round.radius}")
+  assert_no_nested_glass(t, label="button radius flat only")
+  t.dispose()
+}

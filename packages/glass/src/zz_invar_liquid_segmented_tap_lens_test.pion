@@ -1,0 +1,774 @@
+// regression tests for tap-flight clear liquid glass lens on `liquid_segmented_node`.
+
+import "signals"
+import "ui"
+import "view"
+
+test "liquid_segmented_node: tap switch lifts clear glass lens mid-flight and settles to 0 glass (mouse & finger, light & dark)" {
+  for dark in [false, true] {
+    for is_finger in [false, true] {
+      for glass_track in [false, true] {
+        let seg_idx = signals::signal(0)
+        let pointing = if is_finger { ui::Pointing::Finger } else { ui::Pointing::Mouse }
+        let t = ui::Tester::new(fn(_c) { }, w=360.0, h=140.0, dark=dark, platform=if is_finger { 1 } else { 0 }, pointing=pointing, native=pointing)
+        set_dark(Some(dark))
+        ui::set_glass_solid(None)
+        ui::set_view_app(fn(root : view::View) {
+          let _ = root.box(fn(page : view::View) {
+            let _ = page.grow(view::Live::Is(1.0)).padding(view::Live::Is((24.0, 24.0, 24.0, 24.0)))
+            let _ = liquid_segmented_node(
+              page,
+              fn() { ["Steps", "Details", "Logs"] },
+              fn() { seg_idx.get() },
+              fn(i : Int) { seg_idx.set(i) },
+              width=240.0,
+              height=32.0,
+              glass_track=glass_track,
+            )
+          })
+        })
+        t.draw()
+        let base_glass = if glass_track { 1 } else { 0 }
+        check_eq_i(t.drawn_glass().length(), base_glass, "rest must have only track glass (0 when embedded)")
+
+        // Tap unselected "Details" -> lifts clear liquid glass lens mid-flight, drawn AFTER text glyphs, then settles back to base_glass.
+        let r1 = t.get(view::Role::Tab, label="Details").rect
+        let cx1 = r1.0 + r1.2 / 2.0
+        let cy1 = r1.1 + r1.3 / 2.0
+        t.tap(cx1, cy1)
+        check_eq_i(seg_idx.untracked(), 1, "tap switched selection to 1")
+
+        let mut saw_clear_lens = false
+        let mut saw_z_order_ok = false
+        let mut max_lens_h = 0.0
+        let mut step = 0
+        while step < 12 {
+          t.run_for(20.0)
+          let insts = t.drawn_instances()
+          let mut last_glyph_idx = -1
+          let mut lens_idx = -1
+          let mut idx = 0
+          while idx < insts.length() {
+            let inst = insts[idx]
+            if inst[5] == 1.0 {
+              last_glyph_idx = idx
+            } else if inst[5] == 6.0 && inst[14] == 0.0 && (inst[7] - -48.0).abs() < 0.01 {
+              lens_idx = idx
+              if inst[3] > max_lens_h {
+                max_lens_h = inst[3]
+              }
+            }
+            idx = idx + 1
+          }
+          if lens_idx >= 0 {
+            saw_clear_lens = true
+            if last_glyph_idx >= 0 && lens_idx > last_glyph_idx {
+              saw_z_order_ok = true
+            }
+          }
+          step = step + 1
+        }
+        check_eq_b(saw_clear_lens, true, "tap switch must lift clear droplet_role=3 glass lens mid-flight")
+        check_eq_b(saw_z_order_ok, true, "tap lens must draw after text glyphs")
+        check(max_lens_h > 40.0, "tap lens must visibly lift taller than 32pt track")
+
+        // Verify total tap-flight lift+land finishes strictly within ui::move_most_ms (already ran 240ms above -> run remaining up to move_most_ms)
+        t.run_for(ui::move_most_ms - 240.0)
+        check_eq_i(t.drawn_glass().length(), base_glass, "settled tap within move_most_ms must return to resting glass count")
+        check_eq_i(t.audit().length(), 0, "settled tap audit must be empty")
+        t.assert_idle()
+
+        // Tapping already-selected "Details" must NOT lift a lens.
+        t.tap(cx1, cy1)
+        let mut same_tap_lensed = false
+        let mut s2 = 0
+        while s2 < 8 {
+          t.run_for(20.0)
+          if t.drawn_glass().length() > base_glass {
+            same_tap_lensed = true
+          }
+          s2 = s2 + 1
+        }
+        check_eq_b(same_tap_lensed, false, "tapping already-selected segment must not lift lens")
+        t.run_for(glass_test_settle_ms)
+        check_eq_i(t.drawn_glass().length(), base_glass, "same-segment tap stays at rest glass count")
+
+        // Mid-flight reversal (1 -> 2, then 60ms later tap 0) stays continuous and settles cleanly.
+        let r2 = t.get(view::Role::Tab, label="Logs").rect
+        let r0 = t.get(view::Role::Tab, label="Steps").rect
+        t.tap(r2.0 + r2.2 / 2.0, r2.1 + r2.3 / 2.0)
+        t.run_for(60.0)
+        check(t.drawn_glass().length() > base_glass, "lens lifted before reversal")
+        t.tap(r0.0 + r0.2 / 2.0, r0.1 + r0.3 / 2.0)
+        check_eq_i(seg_idx.untracked(), 0, "reversal switched selection to 0")
+        t.run_for(80.0)
+        check(t.drawn_glass().length() > base_glass, "lens remains lifted during reversal flight")
+        t.run_for(glass_test_settle_ms)
+        check_eq_i(t.drawn_glass().length(), base_glass, "reversal settles back to resting glass count")
+        check_eq_i(t.audit().length(), 0, "reversal settled audit must be empty")
+      }
+    }
+  }
+  set_dark(None)
+}
+
+test "liquid_segmented_node: solid mode, reduced_motion, rejected tap, and programmatic change keep 0 tap lens" {
+  // 1. solid mode and reduced_motion
+  for mode in [0, 1] {
+    let seg_idx = signals::signal(0)
+    let t = ui::Tester::new(fn(_c) { }, w=360.0, h=140.0, dark=false, platform=0, pointing=.Mouse, native=.Mouse)
+    set_dark(Some(false))
+    ui::set_glass_solid(if mode == 0 { Some(true) } else { None })
+    if mode == 1 {
+      t.set_reduce_motion(true)
+    }
+    ui::set_view_app(fn(root : view::View) {
+      let _ = root.box(fn(page : view::View) {
+        let _ = page.grow(view::Live::Is(1.0)).padding(view::Live::Is((24.0, 24.0, 24.0, 24.0)))
+        let _ = liquid_segmented_node(
+          page,
+          fn() { ["A", "B"] },
+          fn() { seg_idx.get() },
+          fn(i : Int) { seg_idx.set(i) },
+          width=200.0,
+          height=32.0,
+          glass_track=false,
+        )
+      })
+    })
+    t.draw()
+    let rb = t.get(view::Role::Tab, label="B").rect
+    t.tap(rb.0 + rb.2 / 2.0, rb.1 + rb.3 / 2.0)
+    check_eq_i(seg_idx.untracked(), 1, "switched in solid/reduced mode")
+    let mut step = 0
+    while step < 10 {
+      t.run_for(25.0)
+      check_eq_i(t.drawn_glass().length(), 0, "solid/reduced tap must emit 0 glass")
+      step = step + 1
+    }
+    t.run_for(glass_test_settle_ms)
+    check_eq_i(t.drawn_glass().length(), 0, "solid/reduced settled 0 glass")
+    ui::set_glass_solid(None)
+  }
+
+  // 2. Rejected tap and programmatic selected change keep 0 glass
+  let seg_idx = signals::signal(0)
+  let t = ui::Tester::new(fn(_c) { }, w=360.0, h=140.0, dark=false, platform=0, pointing=.Mouse, native=.Mouse)
+  set_dark(Some(false))
+  ui::set_glass_solid(None)
+  ui::set_view_app(fn(root : view::View) {
+    let _ = root.box(fn(page : view::View) {
+      let _ = page.grow(view::Live::Is(1.0)).padding(view::Live::Is((24.0, 24.0, 24.0, 24.0)))
+      let _ = liquid_segmented_node(
+        page,
+        fn() { ["A", "B"] },
+        fn() { seg_idx.get() },
+        fn(_i : Int) { () },
+        width=200.0,
+        height=32.0,
+        glass_track=false,
+      )
+    })
+  })
+  t.draw()
+  let rb = t.get(view::Role::Tab, label="B").rect
+  t.tap(rb.0 + rb.2 / 2.0, rb.1 + rb.3 / 2.0)
+  let mut k = 0
+  while k < 10 {
+    t.run_for(20.0)
+    check_eq_i(t.drawn_glass().length(), 0, "rejected tap must keep 0 glass")
+    k = k + 1
+  }
+  // (past the time a late commit of that tap is still the tap's)
+  t.run_for(seg_late_tap_ms)
+  seg_idx.set(1)
+  t.draw()
+  let mut k2 = 0
+  while k2 < 10 {
+    t.run_for(20.0)
+    check_eq_i(t.drawn_glass().length(), 0, "programmatic change must keep 0 glass")
+    k2 = k2 + 1
+  }
+  t.run_for(glass_test_settle_ms)
+  check_eq_i(t.drawn_glass().length(), 0, "programmatic settled 0 glass")
+  set_dark(None)
+}
+
+test "damped_drag: release preserves original backdrop_scale_x/y_spring curve while visible and idles cleanly after press ends" {
+  let dd = DampedDrag::new(0.0, lo=0.0, hi=1.0, held_scale=ctrl_seg_held_scale)
+  let host_ref : Array[view::View] = []
+  let t = glass_test_case(false, false, fn(page : view::View) {
+    let _ = page.box(fn(b : view::View) {
+      let _ = b.width(view::Live::Is(Some(160.0))).height(view::Live::Is(Some(36.0)))
+      dd.attach(b)
+      host_ref.push(b)
+    })
+  })
+  let host = host_ref[host_ref.length() - 1]
+  t.by_hand(fn() { dd.press() })
+  t.run_for(glass_test_hold_ms)
+  check(dd.pressed(host) > 0.9, "held press near 1.0 before release")
+  t.by_hand(fn() { dd.release() })
+  // At +90ms into descent, press is descending fast (k=1000) while scale_x/scale_y still retain softer k=250 bounce (> 1.03)
+  t.run_for(90.0)
+  let p_mid = dd.pressed(host)
+  let (sx_mid, sy_mid) = dd.jelly(host, 10.0)
+  check(p_mid > 0.05 && p_mid < 0.45, "press mid-descent should be in (0.05, 0.45)")
+  check(sx_mid > 1.0 + 0.35 * (ctrl_seg_held_scale - 1.0), "scale_x must preserve softer backdrop_scale_x_spring curve while visible")
+  check(sy_mid > 1.0 + 0.35 * (ctrl_seg_held_scale - 1.0), "scale_y must preserve softer backdrop_scale_y_spring curve while visible")
+  // Within ui::move_most_ms, hidden scale tails are snapped cleanly so tree is 100% idle
+  t.run_for(ui::move_most_ms - 90.0)
+  let (sx_end, sy_end) = dd.jelly(host, 10.0)
+  check_eq_f(sx_end, 1.0, "scale_x settled to rest_scale")
+  check_eq_f(sy_end, 1.0, "scale_y settled to rest_scale")
+  t.assert_idle()
+  set_dark(None)
+}
+
+///|
+fn seg_must(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic(msg)
+  }
+}
+
+///|
+test "liquid_segmented_node: wide 3-segment 2-hop tap uses C1 soft ceiling with zero hard-clamp stall" {
+  // Reproduces a 390pt mobile 3-segment control (rw ~= 120.67pt) tapping 0 -> 2:
+  // previously dmin(base_grow_x + rw * (vel_sx - 1.0), ctrl_seg_max_grow_x) hit a C0 hard wall
+  // (+4.90pt/frame -> +0.12pt/frame) caught by sizes_across.
+  let sel = signals::signal(0)
+  let t = glass_test_case(false, false, fn(page : view::View) {
+    let _ = liquid_segmented_node(
+      page,
+      fn() { ["跟随系统", "浅色", "深色"] },
+      fn() { sel.get() },
+      fn(i) { sel.set(i) },
+      width=366.0,
+      height=34.0,
+      pad=2.0,
+      gap=0.0,
+      glass_track=false,
+      said="主题",
+    )
+  })
+  let r0 = t.get(.Tab, label="跟随系统").rect
+  let r2 = t.get(.Tab, label="深色").rect
+  let rw = r0.2
+  seg_must(rw > 115.0, "wide segment width should exceed 115pt")
+
+  // Verify C1 soft cap helper exact steady hold identity and strict asymptotic bound.
+  seg_must((seg_soft_cap_grow_x(20.0, 0.0, ctrl_seg_max_grow_x) - 20.0).abs() < 1.0e-12, "steady hold vel_extra=0 must preserve exact base_grow_x")
+  seg_must(seg_soft_cap_grow_x(20.0, 100.0, ctrl_seg_max_grow_x) < ctrl_seg_max_grow_x, "soft cap must stay strictly below ceiling")
+
+  // Tap segment 2 (2-hop launch) and sample every 60fps frame for 300ms.
+  t.tap(r2.0 + r2.2 / 2.0, r2.1 + r2.3 / 2.0)
+  let widths : Array[Double] = []
+  let mut max_w = 0.0
+  let mut max_abs_d2 = 0.0
+  let mut prev_delta = 0.0
+  let mut has_prev_delta = false
+  for _ in 0..<18 {
+    t.run_for(16.666666666666668)
+    let mut lens_count = 0
+    let mut lw = 0.0
+    for inst in t.drawn_instances() {
+      if inst[5] == 6.0 && inst[14] == 0.0 && (inst[7] - -48.0).abs() < 0.01 {
+        lens_count = lens_count + 1
+        lw = inst[2]
+      }
+    }
+    if lens_count == 1 {
+      if lw > max_w {
+        max_w = lw
+      }
+      if widths.length() > 0 {
+        let delta = lw - widths[widths.length() - 1]
+        if has_prev_delta {
+          let d2 = (delta - prev_delta).abs()
+          if d2 > max_abs_d2 {
+            max_abs_d2 = d2
+          }
+        }
+        prev_delta = delta
+        has_prev_delta = true
+      }
+      widths.push(lw)
+    }
+  }
+  seg_must(widths.length() >= 4, "must observe lifted lens across multiple 60fps frames")
+  seg_must(max_w > rw + 18.0, "lens must stretch into the soft-cap headroom above base overhang")
+  seg_must(max_w < rw + ctrl_seg_max_grow_x - 0.05, "C1 soft ceiling must stay strictly below hard cap")
+  seg_must(max_abs_d2 <= 1.8, "second-difference |d2(w)| must stay smooth (<= 1.8pt/frame^2, no C0 clamp kink)")
+
+  // Settle cleanly to rest with zero glass and zero pending timers.
+  t.run_for(ui::move_most_ms)
+  seg_must(t.drawn_glass().length() == 0, "settled after 2-hop tap must have 0 glass")
+  t.assert_idle()
+  set_dark(None)
+}
+
+///|
+test "liquid_segmented_node: 0ms A -> B -> A rapid double tap leaves zero orphan speed wake" {
+  let sel = signals::signal(0)
+  let t = glass_test_case(false, false, fn(page : view::View) {
+    let _ = liquid_segmented_node(
+      page,
+      fn() { ["Responses", "Chat"] },
+      fn() { sel.get() },
+      fn(i) { sel.set(i) },
+      width=220.0,
+      height=34.0,
+      pad=2.0,
+      gap=0.0,
+      glass_track=false,
+      said="Protocol",
+    )
+  })
+  let r0 = t.get(.Tab, label="Responses").rect
+  let r1 = t.get(.Tab, label="Chat").rect
+  // Rapid A -> B -> A at 0ms elapsed: second tap settles synchronously with dist <= threshold.
+  t.tap(r1.0 + r1.2 / 2.0, r1.1 + r1.3 / 2.0)
+  t.draw()
+  t.tap(r0.0 + r0.2 / 2.0, r0.1 + r0.3 / 2.0)
+  t.draw()
+  seg_must(sel.get() == 0, "rapid A -> B -> A must end on index 0")
+  t.run_for(ui::move_most_ms)
+  seg_must(t.drawn_glass().length() == 0, "settled rapid double tap must have 0 glass")
+  t.assert_idle()
+  set_dark(None)
+}
+
+///|
+test "liquid_segmented_node: 4 rapid reversed taps 16ms apart settle idle within ui::move_most_ms" {
+  let sel = signals::signal(0)
+  let t = glass_test_case(false, false, fn(page : view::View) {
+    let _ = liquid_segmented_node(
+      page,
+      fn() { ["Today", "7d", "30d"] },
+      fn() { sel.get() },
+      fn(i) { sel.set(i) },
+      width=300.0,
+      height=34.0,
+      pad=2.0,
+      gap=0.0,
+      glass_track=false,
+      said="Range",
+    )
+  })
+  let targets = ["30d", "Today", "30d", "Today"]
+  for label in targets {
+    let (rx, ry, rw, rh) = t.get(.Tab, label=label).rect
+    t.tap(rx + rw / 2.0, ry + rh / 2.0)
+    t.run_for(16.0)
+  }
+  t.run_for(ui::move_most_ms)
+  seg_must(sel.get() == 0, "4 rapid reversed taps must end on index 0")
+  seg_must(t.drawn_glass().length() == 0, "4 rapid reversed taps must settle to 0 glass within move_most_ms")
+  t.assert_idle()
+  set_dark(None)
+}
+
+///|
+test "liquid_segmented_node: solid pill geometry has zero sub-pixel jump across press_cutoff" {
+  let sel = signals::signal(0)
+  let dd = DampedDrag::new(0.0, lo=0.0, hi=2.0, held_scale=ctrl_seg_held_scale)
+  let mut host_opt : Option[view::View] = Option::None
+  let t = glass_test_case(false, false, fn(page : view::View) {
+    host_opt = Some(page)
+    let _ = liquid_segmented_node(
+      page,
+      fn() { ["Today", "7d", "30d"] },
+      fn() { sel.get() },
+      fn(i) { sel.set(i) },
+      width=300.0,
+      height=34.0,
+      pad=2.0,
+      gap=0.0,
+      drag=dd,
+      glass_track=false,
+      said="Range",
+    )
+  })
+  let host = match host_opt {
+    Some(h) => h
+    Option::None => panic("missing host")
+  }
+  let lifted = ui::tree_theme().lifted
+  let pill_wh = fn() -> Option[(Double, Double)] {
+    let mut found : Option[(Double, Double)] = Option::None
+    for r in t.drawn_rects() {
+      if r.4 == lifted && r.2 > 40.0 && r.2 < 160.0 && r.3 >= 24.0 && r.3 <= 40.0 {
+        found = Some((r.2, r.3))
+      }
+    }
+    found
+  }
+  let (rest_w, rest_h) = match pill_wh() {
+    Some(wh) => wh
+    Option::None => panic("missing resting solid pill rect")
+  }
+  // Hold lens, release WITHOUT cutoff (press_cutoff=0.0) so press glides naturally through (0.001, seg_lens_alpha_floor],
+  // proving both glass lens (0 drawn) and solid pill (exact rest_w/rest_h) are already at rest before the cutoff snap.
+  t.by_hand(fn() {
+    dd.claim_gesture(host)
+    dd.press()
+  })
+  t.run_for(250.0)
+  t.by_hand(fn() { dd.release(press_cutoff=0.0) })
+  let mut checked_in_floor_band = false
+  let mut elapsed = 0.0
+  while elapsed < 320.0 {
+    t.run_for(16.0)
+    elapsed += 16.0
+    let p = dd.pressed(host)
+    if p > 0.001 && p <= seg_lens_alpha_floor {
+      checked_in_floor_band = true
+      seg_must(t.drawn_glass().length() == 0, "glass lens must already be 0 when press <= seg_lens_alpha_floor")
+      let (bw, bh) = match pill_wh() {
+        Some(wh) => wh
+        Option::None => panic("missing solid pill rect inside floor band")
+      }
+      seg_must((bw - rest_w).abs() < 1.0e-6 && (bh - rest_h).abs() < 1.0e-6, "solid pill geometry must already equal rest for press <= seg_lens_alpha_floor: got (\{bw},\{bh}) vs rest (\{rest_w},\{rest_h}) at p=\{p}")
+    }
+  }
+  seg_must(checked_in_floor_band, "must sample at least one frame with 0.001 < press <= seg_lens_alpha_floor")
+  t.assert_idle()
+  set_dark(None)
+}
+
+///|
+test "damped_drag: tap_switch applies launch jelly impulse and idles within move_most_ms" {
+  let dd = DampedDrag::new(0.0, lo=0.0, hi=2.0, held_scale=ctrl_seg_held_scale)
+  let mut host_opt : Option[view::View] = Option::None
+  let t = glass_test_case(false, false, fn(page : view::View) {
+    dd.attach(page)
+    host_opt = Some(page)
+  })
+  let host = match host_opt {
+    Some(h) => h
+    Option::None => panic("missing host")
+  }
+  t.by_hand(fn() { dd.tap_switch(host, 2.0, 2.0) })
+  t.run_for(32.0)
+  let (sx, sy) = dd.jelly(host, 10.0)
+  seg_must(sx > 1.01 && sy < 1.0, "tap_switch must apply horizontal launch jelly stretch")
+  t.run_for(ui::move_most_ms)
+  seg_must(dd.pressed(host) == 0.0, "tap_switch must snap press to 0.0 within move_most_ms")
+  t.assert_idle()
+  // Already-at-target tap_switch must land synchronously with zero orphan wake.
+  t.by_hand(fn() { dd.tap_switch(host, 2.0, 1.0) })
+  t.assert_idle()
+  set_dark(None)
+}
+
+///|
+test "liquid_segmented_node: finger drag to end segment settles smoothly without clamp dead-stop (issue #563 case 1)" {
+  let sel = signals::signal(1)
+  let t = ui::Tester::new(fn(_c) { }, w=390.0, h=140.0, dark=false, platform=1, pointing=.Finger, native=.Finger)
+  set_dark(Some(false))
+  ui::set_glass_solid(None)
+  ui::set_view_app(fn(root : view::View) {
+    let _ = root.box(fn(page : view::View) {
+      let _ = page.grow(view::Live::Is(1.0)).padding(view::Live::Is((12.0, 24.0, 12.0, 24.0)))
+      let _ = liquid_segmented_node(
+        page,
+        fn() { ["Off", "Idle", "Review"] },
+        fn() { sel.get() },
+        fn(i : Int) { sel.set(i) },
+        width=366.0,
+        height=34.0,
+        pad=2.0,
+        gap=0.0,
+        glass_track=false,
+        said="Archiving",
+      )
+    })
+  })
+  t.draw()
+  t.run_for(ui::move_most_ms)
+  let r_idle = t.get(.Tab, label="Idle").rect
+  let r_rev = t.get(.Tab, label="Review").rect
+  let r_off = t.get(.Tab, label="Off").rect
+  // Finger drag from middle (1) to right end segment (2), stepped via `t.frame()` so default CI
+  // (`Tester::judges_motion` without `MBUI_TEST_MOTION=judge`) enforces every landing frame.
+  let start_x = r_idle.0 + r_idle.2 / 2.0
+  let target_x = r_rev.0 + r_rev.2 / 2.0
+  let y = r_rev.1 + r_rev.3 / 2.0
+  t.touch(0, start_x, y)
+  t.frame()
+  t.touch(1, target_x, y)
+  t.frame()
+  t.touch(2, target_x, y)
+  for _ in 0..<40 {
+    t.frame()
+  }
+  t.run_for(ui::move_most_ms)
+  seg_must(sel.get() == 2, "finger drag to right end must select 2")
+  seg_must(t.drawn_glass().length() == 0, "settled finger drag to right end must have 0 glass")
+  t.assert_idle()
+  // Drag across 2 hops to left end segment (0)
+  let off_x = r_off.0 + r_off.2 / 2.0
+  t.touch(0, target_x, y)
+  t.frame()
+  t.touch(1, off_x, y)
+  t.frame()
+  t.touch(2, off_x, y)
+  for _ in 0..<40 {
+    t.frame()
+  }
+  t.run_for(ui::move_most_ms)
+  seg_must(sel.get() == 0, "finger drag to left end must select 0")
+  seg_must(t.drawn_glass().length() == 0, "settled finger drag to left end must have 0 glass")
+  t.assert_idle()
+  // Drag into interior segment (1) retains tactile_bounce smoothly and settles idle
+  t.touch(0, off_x, y)
+  t.frame()
+  t.touch(1, start_x, y)
+  t.frame()
+  t.touch(2, start_x, y)
+  for _ in 0..<40 {
+    t.frame()
+  }
+  t.run_for(ui::move_most_ms)
+  seg_must(sel.get() == 1, "finger drag to interior segment must select 1")
+  seg_must(t.drawn_glass().length() == 0, "settled finger drag to interior segment must have 0 glass")
+  t.assert_idle()
+  set_dark(None)
+}
+
+///|
+test "liquid_segmented_node: rapid reversed 4-segment tap bursts keep monotonic width without V-cusp dip (issue #563 case 2)" {
+  let sel = signals::signal(1)
+  let t = glass_test_case(false, false, fn(page : view::View) {
+    let _ = liquid_segmented_node(
+      page,
+      fn() { ["10", "20", "30", "60"] },
+      fn() { sel.get() },
+      fn(i : Int) { sel.set(i) },
+      width=304.0,
+      height=34.0,
+      pad=2.0,
+      gap=0.0,
+      glass_track=false,
+      said="Minutes",
+    )
+  })
+  // Burst 1: rapid 1-frame 1-hop reversals (20 -> 30 -> 20 -> 30 -> 20 -> 30), stepped via `t.frame()`
+  // so default CI judges every frame without requiring `MBUI_TEST_MOTION=judge`.
+  for label in ["30", "20", "30", "20", "30"] {
+    let (rx, ry, rw, rh) = t.get(.Tab, label=label).rect
+    t.tap(rx + rw / 2.0, ry + rh / 2.0)
+    t.frame()
+  }
+  for _ in 0..<24 {
+    t.frame()
+  }
+  t.run_for(ui::move_most_ms)
+  seg_must(sel.get() == 2, "burst 1 must settle on 30")
+  seg_must(t.drawn_glass().length() == 0, "burst 1 settled must have 0 glass")
+  t.assert_idle()
+  // Burst 2: 0ms coalesced multi-hop burst (30 -> 60 -> 10 -> 60)
+  for label in ["60", "10", "60"] {
+    let (rx, ry, rw, rh) = t.get(.Tab, label=label).rect
+    t.tap(rx + rw / 2.0, ry + rh / 2.0)
+  }
+  for _ in 0..<24 {
+    t.frame()
+  }
+  t.run_for(ui::move_most_ms)
+  seg_must(sel.get() == 3, "burst 2 must settle on 60")
+  seg_must(t.drawn_glass().length() == 0, "burst 2 settled must have 0 glass")
+  t.assert_idle()
+  set_dark(None)
+}
+
+///|
+test "damped_drag: critically damped speed_spring preserves full jelly stretch and settles monotonically without zero-crossing rebound (issue #568)" {
+  let dd = DampedDrag::new(0.0, lo=0.0, hi=1.0, held_scale=1.18)
+  let mut host_opt : Option[view::View] = Option::None
+  let t = glass_test_case(false, false, fn(page : view::View) {
+    dd.attach(page)
+    host_opt = Some(page)
+  })
+  let host = match host_opt {
+    Some(h) => h
+    Option::None => panic("missing host")
+  }
+  // 1. Exact identity at rest (speed == 0)
+  let (r0x, r0y) = dd.jelly(host, 10.0)
+  seg_must(r0x == 1.0 && r0y == 1.0, "jelly at rest must be exact (1.0, 1.0)")
+
+  // 2. Fast drag preserves full jelly stretch and settle_to decays monotonically to 0 without crossing negative
+  t.by_hand(fn() {
+    dd.press()
+    dd.update_value(0.2)
+  })
+  t.run_for(16.0)
+  t.by_hand(fn() { dd.update_value(0.7) })
+  t.run_for(16.0)
+  t.by_hand(fn() { dd.update_value(1.0) })
+  t.run_for(16.0)
+  let peak_v = dd.velocity(host)
+  let (peak_jx, peak_jy) = dd.jelly(host, 10.0)
+  seg_must(peak_v > 1.5, "fast rightward drag must build positive speed, got \{peak_v}")
+  seg_must(peak_jx > dd.scale_x.shown(host) * 1.15 && peak_jy < dd.scale_y.shown(host), "active drag must preserve full jelly stretch, got jx=\{peak_jx} jy=\{peak_jy}")
+  t.by_hand(fn() { dd.settle_to(1.0) })
+  let mut min_v = 1.0e9
+  for _ in 0..<28 {
+    t.run_for(16.0)
+    let v = dd.velocity(host)
+    if v < min_v {
+      min_v = v
+    }
+  }
+  seg_must(min_v >= -1.0e-9, "critically damped speed settle must never overshoot across zero, min_v=\{min_v}")
+  t.run_for(ui::move_most_ms)
+  seg_must(dd.velocity(host).abs() < 1.0e-6, "speed must settle at 0.0")
+  t.assert_idle()
+  set_dark(None)
+}
+
+///|
+test "liquid_segmented_node: fast multi-step finger drags and reversals settle smoothly (issue #568)" {
+  let sel = signals::signal(0)
+  let t = ui::Tester::new(fn(_c) { }, w=390.0, h=140.0, dark=false, platform=1, pointing=.Finger, native=.Finger)
+  set_dark(Some(false))
+  ui::set_glass_solid(None)
+  ui::set_view_app(fn(root : view::View) {
+    let _ = root.box(fn(page : view::View) {
+      let _ = page.grow(view::Live::Is(1.0)).padding(view::Live::Is((12.0, 24.0, 12.0, 24.0)))
+      let _ = liquid_segmented_node(
+        page,
+        fn() { ["Off", "Idle", "Review"] },
+        fn() { sel.get() },
+        fn(i : Int) { sel.set(i) },
+        width=366.0,
+        height=34.0,
+        pad=2.0,
+        gap=0.0,
+        glass_track=false,
+        said="Archiving",
+      )
+    })
+  })
+  t.draw()
+  t.run_for(ui::move_most_ms)
+  let r0 = t.get(.Tab, label="Off").rect
+  let r1 = t.get(.Tab, label="Idle").rect
+  let r2 = t.get(.Tab, label="Review").rect
+  let x0 = r0.0 + r0.2 / 2.0
+  let x1 = r1.0 + r1.2 / 2.0
+  let x2 = r2.0 + r2.2 / 2.0
+  let y = r1.1 + r1.3 / 2.0
+
+  // Helper: execute a multi-step finger drag sequence stepped per frame, then settle via t.frame()
+  let run_drag = fn(pts : Array[Double], expect : Int, tag : String) {
+    t.touch(0, pts[0], y)
+    t.frame()
+    for k in 1..<pts.length() {
+      t.touch(1, pts[k], y)
+      t.frame()
+    }
+    t.touch(2, pts[pts.length() - 1], y)
+    for _ in 0..<36 {
+      t.frame()
+    }
+    t.run_for(ui::move_most_ms)
+    seg_must(sel.get() == expect, "\{tag}: expected sel=\{expect}, got \{sel.get()}")
+    seg_must(t.drawn_glass().length() == 0, "\{tag}: settled drag must have 0 glass")
+    t.assert_idle()
+  }
+
+  // 8 fast multi-step drag & reversal stress probes covering every zero-crossing and saturation path:
+  run_drag([x0, x1, x2], 2, "probe1: 2-step fast 2-hop right")
+  run_drag([x2, x1, x0], 0, "probe2: 2-step fast 2-hop left")
+  run_drag([x0, (x0 + x1) / 2.0, x1, x2], 2, "probe3: 3-step accelerating right")
+  run_drag([x2, x0, x2], 2, "probe4: fast 2-hop reversal left->right")
+  run_drag([x2, x1, x0, x1], 1, "probe5: 3-step reversal into interior")
+  run_drag([x1, x2, x0], 0, "probe6: interior->right->left full reversal")
+  run_drag([x0, x2, (x1 + x2) / 2.0, x1], 1, "probe7: fast-to-slow reversal to middle")
+  run_drag([x1, (x1 + x2) / 2.0, x2, x0], 0, "probe8: slow-to-fast reversal to left end")
+  set_dark(None)
+}
+
+///|
+test "liquid_segmented_node: per-frame 2-hop rapid reversed taps settle smoothly without turnaround false positive (issue #567)" {
+  let sel = signals::signal(0)
+  let t = glass_test_case(false, false, fn(page : view::View) {
+    let _ = liquid_segmented_node(
+      page,
+      fn() { ["Today", "7d", "30d"] },
+      fn() { sel.get() },
+      fn(i) { sel.set(i) },
+      width=300.0,
+      height=34.0,
+      pad=2.0,
+      gap=0.0,
+      glass_track=false,
+      said="Range",
+    )
+  })
+  // Step via t.frame() so default CI AND 60/120/24/7fps judge modes enforce every turnaround frame.
+  for label in ["30d", "Today", "30d", "Today"] {
+    let (rx, ry, rw, rh) = t.get(.Tab, label=label).rect
+    t.tap(rx + rw / 2.0, ry + rh / 2.0)
+    t.frame()
+  }
+  for _ in 0..<30 {
+    t.frame()
+  }
+  t.run_for(ui::move_most_ms)
+  seg_must(sel.get() == 0, "per-frame 4 rapid reversed taps must end on index 0")
+  seg_must(t.drawn_glass().length() == 0, "per-frame 4 rapid reversed taps must settle to 0 glass")
+  t.assert_idle()
+  set_dark(None)
+}
+
+test "liquid_segmented_node: a tap its caller commits later still lifts the lens; a change nobody tapped only slides" {
+  let seg_idx = signals::signal(0)
+  let asked = signals::ref_new(-1)
+  let t = ui::Tester::new(fn(_c) { }, w=360.0, h=140.0, platform=0, pointing=ui::Pointing::Mouse, native=ui::Pointing::Mouse)
+  ui::set_glass_solid(None)
+  ui::set_view_app(fn(root : view::View) {
+    let _ = root.box(fn(page : view::View) {
+      let _ = page.grow(view::Live::Is(1.0)).padding(view::Live::Is((24.0, 24.0, 24.0, 24.0)))
+      let _ = liquid_segmented_node(page, fn() { ["Steps", "Details", "Logs"] }, fn() { seg_idx.get() }, fn(i : Int) { asked.v = i }, width=240.0, height=32.0, glass_track=false)
+    })
+  })
+  t.draw()
+  let lifts = fn() -> Bool {
+    let mut seen = false
+    for _ in 0..<12 {
+      t.run_for(20.0)
+      if t.drawn_glass().length() > 0 {
+        seen = true
+      }
+    }
+    t.run_for(glass_test_settle_ms)
+    seen
+  }
+  let r = t.get(view::Role::Tab, label="Details").rect
+  t.tap(r.0 + r.2 / 2.0, r.1 + r.3 / 2.0)
+  check_eq_i(asked.v, 1, "the tap asks for 1")
+  check_eq_b(lifts(), false, "nothing flies until the choice is taken")
+  // (tapped again, taken 60 ms later)
+  t.tap(r.0 + r.2 / 2.0, r.1 + r.3 / 2.0)
+  t.run_for(60.0)
+  seg_idx.set(1)
+  check_eq_b(lifts(), true, "a late commit of the tap must lift its lens")
+  check_eq_i(t.drawn_glass().length(), 0, "and settle")
+  seg_idx.set(2)
+  check_eq_b(lifts(), false, "a change nobody tapped only slides")
+  // (two taps, each taken later: the first one's commit leaves the last one's lens)
+  let r0 = t.get(view::Role::Tab, label="Steps").rect
+  t.tap(r0.0 + r0.2 / 2.0, r0.1 + r0.3 / 2.0)
+  t.run_for(20.0)
+  t.tap(r.0 + r.2 / 2.0, r.1 + r.3 / 2.0)
+  t.run_for(40.0)
+  seg_idx.set(0)
+  t.run_for(20.0)
+  seg_idx.set(1)
+  check_eq_b(lifts(), true, "the last tap's late commit must lift its lens")
+  t.assert_idle()
+}

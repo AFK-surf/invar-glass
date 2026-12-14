@@ -1,0 +1,600 @@
+// A layer that gives the focus gives it back, where nothing had it as it opened (the pointer's press gives none), to what
+// the activation that opened it was dispatched to (view's Tree::acted_on_now, kept by View::layer_focus): the trigger a
+// pointer pressed, whichever of two; nothing where the open was refused, made later or by no activation; what was
+// pressed where that opened a layer of nothing of its own (as WAI-ARIA's dialog pattern and HTML's <dialog> give it
+// back; Radix gives a dialog's focus back to its own Trigger alone, dialog.tsx 344-347); never shown as a press gave it.
+
+import "headless"
+import "signals"
+import "ui"
+import "view"
+
+fn rf_assert(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("default return focus: " + msg)
+  }
+}
+
+fn rf_focus(t : ui::Tester) -> String {
+  match t.focused() {
+    Some(s) => s.label
+    None => "<none>"
+  }
+}
+
+/// A dialog `open` opens (closed by its "Close" button), two buttons that ask to open it through `ask` (the caller's: it
+/// may refuse), a third ("Other") that opens it as a side effect of its own, a fourth ("Plain") that opens nothing.
+struct RfTest {
+  t : ui::Tester
+  open : signals::Signal[Bool]
+  views : Map[String, view::View]
+  made : signals::Ref[Int]
+}
+
+fn rf_make(ask : (Bool) -> Unit, open : signals::Signal[Bool], ready? : signals::Signal[Bool], return_to? : String, leave? : Double) -> RfTest {
+  let views : Map[String, view::View] = Map::new()
+  let made = signals::ref_new(0)
+  let ready = match ready { Some(r) => r, None => signals::signal(true) }
+  let t = ui::Tester::tree(fn(root : view::View) {
+    root.width(390.0).height(600.0).gap(8.0)
+    for name in ["A", "B"] {
+      views[name] = headless::button(root, fn() { name }, fn(_) { ask(true) }, fn(b, _) { b.width(80.0).height(32.0) |> ignore })
+    }
+    views["Other"] = headless::button(root, fn() { "Other" }, fn(_) { open.set(true) }, fn(b, _) { b.width(80.0).height(32.0) |> ignore })
+    views["Plain"] = headless::button(root, fn() { "Plain" }, fn(_) { () }, fn(b, _) { b.width(80.0).height(32.0) |> ignore })
+    let shown = fn() { open.get() && ready.get() }
+    let make = fn(slot : view::View) {
+      // (closed as a cause's change: on its way out over `leave` where given)
+      headless::dialog(slot, fn() { "Dialog" }, fn() { true }, fn() { view::transition(fn() { open.set(false) }) }, fn(d, _) {
+        made.v = made.v + 1
+        d.width(200.0).height(100.0)
+        headless::button(d, fn() { "Close" }, fn(_) { view::transition(fn() { open.set(false) }) }, fn(b, _) { b.width(80.0).height(32.0) |> ignore }) |> ignore
+      }, return_focus?=match return_to { Some(n) => views.get(n), None => None }) |> ignore
+    }
+    match leave {
+      Some(ms) => root.show(shown, make, leave=ms) |> ignore
+      None => root.show(shown, make) |> ignore
+    }
+  })
+  RfTest::{ t, open, views, made }
+}
+
+fn RfTest::shown(self : RfTest, name : String) -> Bool {
+  match self.views.get(name) {
+    Some(v) => signals::untracked(fn() { v.focus_shown() })
+    None => false
+  }
+}
+
+test "kit default return focus: a dialog a pointer opened gives the focus back to the trigger pressed, not shown, whichever of two" {
+  let open = signals::signal(false)
+  let r = rf_make(fn(on) { open.set(on) }, open)
+  let t = r.t
+  t.click(view::Role::Button, label="B")
+  rf_assert(open.get(), "B opens it")
+  t.click(view::Role::Button, label="Close")
+  t.run_for(400.0)
+  rf_assert(!open.get(), "closed")
+  rf_assert(rf_focus(t) == "B", "back on B, which opened it: \{rf_focus(t)}")
+  rf_assert(!r.shown("B"), "not shown: a press gave it")
+  t.click(view::Role::Button, label="A")
+  t.key(ui::key_escape)
+  t.run_for(400.0)
+  rf_assert(!open.get() && rf_focus(t) == "A", "opened by A, Escape: back on A: \{rf_focus(t)}")
+  t.dispose()
+}
+
+test "kit default return focus: the keyboard's opening gives it back as ever, shown" {
+  let open = signals::signal(false)
+  let r = rf_make(fn(on) { open.set(on) }, open)
+  let t = r.t
+  t.tab()
+  rf_assert(rf_focus(t) == "A", "Tab: A")
+  t.key(ui::key_code_enter)
+  rf_assert(open.get(), "Enter opens it")
+  t.key(ui::key_escape)
+  t.run_for(400.0)
+  rf_assert(rf_focus(t) == "A" && r.shown("A"), "back on A, shown")
+  t.dispose()
+}
+
+test "kit default return focus: an open refused or made by no activation gives nothing back" {
+  let open = signals::signal(false)
+  // (the caller refuses: nothing opens; a later open, of no press, gives the focus back to nothing)
+  let r = rf_make(fn(_on) { () }, open)
+  let t = r.t
+  t.click(view::Role::Button, label="A")
+  rf_assert(!open.get(), "refused")
+  open.set(true)
+  t.frame()
+  rf_assert(t.query(view::Role::Dialog, label="Dialog") is Some(_), "opened by the app")
+  t.click(view::Role::Button, label="Close")
+  t.run_for(400.0)
+  rf_assert(rf_focus(t) == "<none>", "nothing back: \{rf_focus(t)}")
+  t.dispose()
+}
+
+test "kit default return focus: an open state whose layer is made later gives back to nothing of the press before" {
+  let open = signals::signal(false)
+  let ready = signals::signal(false)
+  let r = rf_make(fn(on) { open.set(on) }, open, ready=ready)
+  let t = r.t
+  t.click(view::Role::Button, label="A")
+  rf_assert(open.get() && t.query(view::Role::Dialog, label="Dialog") is None, "open, its layer not made")
+  open.set(false)
+  t.frame()
+  ready.set(true)
+  open.set(true)
+  t.frame()
+  rf_assert(t.query(view::Role::Dialog, label="Dialog") is Some(_), "made by the app later")
+  t.click(view::Role::Button, label="Close")
+  t.run_for(400.0)
+  rf_assert(rf_focus(t) == "<none>", "A's press long gone: nothing back: \{rf_focus(t)}")
+  t.dispose()
+}
+
+test "kit default return focus: a press that opens a layer of nothing of its own gets the focus back" {
+  let open = signals::signal(false)
+  let r = rf_make(fn(on) { open.set(on) }, open)
+  let t = r.t
+  t.click(view::Role::Button, label="Other")
+  rf_assert(open.get(), "Other's press opened it, as a side effect")
+  t.click(view::Role::Button, label="Close")
+  t.run_for(400.0)
+  rf_assert(rf_focus(t) == "Other", "back on what was pressed: \{rf_focus(t)}")
+  t.dispose()
+}
+
+test "kit default return focus: what the caller says the focus goes back to holds, and what had the focus as it opened" {
+  let open = signals::signal(false)
+  let r = rf_make(fn(on) { open.set(on) }, open, return_to="Plain")
+  let t = r.t
+  t.click(view::Role::Button, label="A")
+  t.click(view::Role::Button, label="Close")
+  t.run_for(400.0)
+  rf_assert(rf_focus(t) == "Plain", "return_focus said: Plain: \{rf_focus(t)}")
+  t.dispose()
+  let open2 = signals::signal(false)
+  let r2 = rf_make(fn(on) { open2.set(on) }, open2)
+  let t2 = r2.t
+  t2.tab()
+  t2.tab()
+  rf_assert(rf_focus(t2) == "B", "the focus on B")
+  // (A pressed by the pointer with the focus on B: the press lets go of the focus, so nothing had it as it opened)
+  t2.click(view::Role::Button, label="A")
+  t2.click(view::Role::Button, label="Close")
+  t2.run_for(400.0)
+  rf_assert(rf_focus(t2) == "A", "a pointer's press: back on A: \{rf_focus(t2)}")
+  t2.dispose()
+}
+
+test "kit default return focus: a dialog opened again on its way out gives back to what opened it this time" {
+  // (each change told as a cause's: the dialog goes its way out over 200 ms, and is the same node opened again in it)
+  let open = signals::signal(false)
+  let r = rf_make(fn(on) { view::transition(fn() { open.set(on) }) }, open, leave=200.0)
+  let t = r.t
+  t.click(view::Role::Button, label="A")
+  rf_assert(open.get(), "A opens it")
+  t.key(ui::key_escape)
+  t.run_for(16.0)
+  rf_assert(!open.get(), "closed, on its way out")
+  t.click(view::Role::Button, label="B")
+  rf_assert(open.get(), "B opens it again on its way out")
+  rf_assert(r.made.v == 1, "the same dialog, back from its way out: made \{r.made.v} times")
+  t.key(ui::key_escape)
+  t.run_for(400.0)
+  rf_assert(rf_focus(t) == "B", "back on B, which opened it this time: \{rf_focus(t)}")
+  // opened again on its way out by the app, the focus on Plain then: back on Plain
+  t.click(view::Role::Button, label="A")
+  t.key(ui::key_escape)
+  t.run_for(16.0)
+  rf_assert(rf_focus(t) == "A", "back on A, its way out going on")
+  t.tab()
+  t.tab()
+  t.tab()
+  rf_assert(rf_focus(t) == "Plain", "the focus moved on to Plain: \{rf_focus(t)}")
+  view::transition(fn() { open.set(true) })
+  t.frame()
+  t.key(ui::key_escape)
+  t.run_for(400.0)
+  rf_assert(rf_focus(t) == "Plain", "opened again by the app with the focus on Plain: back on Plain: \{rf_focus(t)}")
+  t.dispose()
+}
+
+test "kit default return focus: what holds the layer it opened is given nothing back" {
+  let open = signals::signal(false)
+  let t = ui::Tester::tree(fn(root : view::View) {
+    root.width(390.0).height(600.0)
+    // (a card that takes presses and the focus, its dialog made inside it)
+    headless::button(root, fn() { "Card" }, fn(_) { open.set(true) }, fn(card, _) {
+      card.width(300.0).height(300.0)
+      card.show(fn() { open.get() }, fn(slot) {
+        headless::dialog(slot, fn() { "Dialog" }, fn() { true }, fn() { open.set(false) }, fn(d, _) {
+          d.width(200.0).height(100.0)
+          headless::button(d, fn() { "Close" }, fn(_) { open.set(false) }, fn(b, _) { b.width(80.0).height(32.0) |> ignore }) |> ignore
+        }) |> ignore
+      })
+    }) |> ignore
+  })
+  t.click(view::Role::Button, label="Card")
+  rf_assert(open.get(), "the card's press opens its dialog")
+  t.click(view::Role::Button, label="Close")
+  t.run_for(400.0)
+  rf_assert(rf_focus(t) == "<none>", "the card holds the dialog: nothing back to it: \{rf_focus(t)}")
+  t.dispose()
+}
+
+test "kit default return focus: a press run by another's leaves the other what opened the layer" {
+  let open = signals::signal(false)
+  let inner : signals::Ref[Option[view::View]] = signals::ref_new(None)
+  let t = ui::Tester::tree(fn(root : view::View) {
+    root.width(390.0).height(600.0).gap(8.0)
+    inner.v = Some(headless::button(root, fn() { "B" }, fn(_) { () }, fn(b, _) { b.width(80.0).height(32.0) |> ignore }))
+    // (Outer's press presses B, which opens nothing, then opens the dialog itself)
+    headless::button(root, fn() { "Outer" }, fn(_) {
+      match inner.v {
+        Some(b) => b.press() |> ignore
+        None => ()
+      }
+      open.set(true)
+    }, fn(b, _) { b.width(80.0).height(32.0) |> ignore }) |> ignore
+    root.show(fn() { open.get() }, fn(slot) {
+      headless::dialog(slot, fn() { "Dialog" }, fn() { true }, fn() { open.set(false) }, fn(d, _) {
+        d.width(200.0).height(100.0)
+        headless::button(d, fn() { "Close" }, fn(_) { open.set(false) }, fn(b, _) { b.width(80.0).height(32.0) |> ignore }) |> ignore
+      }) |> ignore
+    })
+  })
+  t.click(view::Role::Button, label="Outer")
+  rf_assert(open.get(), "Outer opens it")
+  t.click(view::Role::Button, label="Close")
+  t.run_for(400.0)
+  rf_assert(rf_focus(t) == "Outer", "back on Outer, not on B its press pressed: \{rf_focus(t)}")
+  t.dispose()
+}
+
+/// A dialog `open` and `ready` show, closed by its Close; "Before" does what `before` says in its press, "B" what `b`
+/// says (B's press run by Before's through `press_b`).
+fn rf_nested(before : (() -> Unit) -> Unit, b : () -> Unit, open : signals::Signal[Bool], ready? : signals::Signal[Bool]) -> ui::Tester {
+  let ready = match ready { Some(r) => r, None => signals::signal(true) }
+  let inner : signals::Ref[Option[view::View]] = signals::ref_new(None)
+  ui::Tester::tree(fn(root : view::View) {
+    root.width(390.0).height(600.0).gap(8.0)
+    inner.v = Some(headless::button(root, fn() { "B" }, fn(_) { b() }, fn(bv, _) { bv.width(80.0).height(32.0) |> ignore }))
+    headless::button(root, fn() { "Before" }, fn(_) {
+      before(fn() {
+        match inner.v {
+          Some(n) => n.press() |> ignore
+          None => ()
+        }
+      })
+    }, fn(bv, _) { bv.width(80.0).height(32.0) |> ignore }) |> ignore
+    root.show(fn() { open.get() && ready.get() }, fn(slot) {
+      headless::dialog(slot, fn() { "Dialog" }, fn() { true }, fn() { open.set(false) }, fn(d, _) {
+        d.width(200.0).height(100.0)
+        headless::button(d, fn() { "Close" }, fn(_) { open.set(false) }, fn(bv, _) { bv.width(80.0).height(32.0) |> ignore }) |> ignore
+      }) |> ignore
+    })
+  })
+}
+
+fn rf_close(t : ui::Tester) -> Unit {
+  t.click(view::Role::Button, label="Close")
+  t.run_for(400.0)
+}
+
+test "kit default return focus: nested presses: what the person pressed is what opened it" {
+  // Before's press opens it after pressing B (which opens nothing)
+  let o1 = signals::signal(false)
+  let t1 = rf_nested(fn(press_b) { press_b(); o1.set(true) }, fn() { () }, o1)
+  t1.click(view::Role::Button, label="Before")
+  rf_close(t1)
+  rf_assert(rf_focus(t1) == "Before", "Before opens it after pressing B: \{rf_focus(t1)}")
+  t1.dispose()
+  // Before's press sets it open, then presses B (which opens nothing); made as the batch ends
+  let o2 = signals::signal(false)
+  let t2 = rf_nested(fn(press_b) { o2.set(true); press_b() }, fn() { () }, o2)
+  t2.click(view::Role::Button, label="Before")
+  rf_close(t2)
+  rf_assert(rf_focus(t2) == "Before", "Before sets it open, then presses B: \{rf_focus(t2)}")
+  t2.dispose()
+  // Before's press presses B alone, B's opens it: still what the person pressed, Before
+  let o3 = signals::signal(false)
+  let t3 = rf_nested(fn(press_b) { press_b() }, fn() { o3.set(true) }, o3)
+  t3.click(view::Role::Button, label="Before")
+  rf_close(t3)
+  rf_assert(rf_focus(t3) == "Before", "B pressed by Before's press opens it: back on Before, what the person pressed: \{rf_focus(t3)}")
+  t3.dispose()
+}
+
+test "kit default return focus: an open asked before, made by the press; one made later; a screen reader's" {
+  // the app asks it open; Before's press makes it shown (ready)
+  let o1 = signals::signal(true)
+  let ready = signals::signal(false)
+  let t1 = rf_nested(fn(_) { ready.set(true) }, fn() { () }, o1, ready=ready)
+  rf_assert(t1.query(view::Role::Dialog, label="Dialog") is None, "asked open, not shown")
+  t1.click(view::Role::Button, label="Before")
+  rf_assert(t1.query(view::Role::Dialog, label="Dialog") is Some(_), "Before's press makes it shown")
+  rf_close(t1)
+  rf_assert(rf_focus(t1) == "Before", "back on Before: \{rf_focus(t1)}")
+  t1.dispose()
+  // Before's press opens it 250 ms later: made by no press
+  let o2 = signals::signal(false)
+  let host : signals::Ref[Option[view::View]] = signals::ref_new(None)
+  let t2 = ui::Tester::tree(fn(root : view::View) {
+    root.width(390.0).height(600.0)
+    let b = headless::button(root, fn() { "Before" }, fn(v) {
+      v.at_moment(v.cause_at() + 250.0, fn() { o2.set(true) }) |> ignore
+    }, fn(bv, _) { bv.width(80.0).height(32.0) |> ignore })
+    host.v = Some(b)
+    root.show(fn() { o2.get() }, fn(slot) {
+      headless::dialog(slot, fn() { "Dialog" }, fn() { true }, fn() { o2.set(false) }, fn(d, _) {
+        d.width(200.0).height(100.0)
+        headless::button(d, fn() { "Close" }, fn(_) { o2.set(false) }, fn(bv, _) { bv.width(80.0).height(32.0) |> ignore }) |> ignore
+      }) |> ignore
+    })
+  })
+  t2.click(view::Role::Button, label="Before")
+  t2.run_for(300.0)
+  rf_assert(o2.get(), "opened 250 ms after")
+  rf_close(t2)
+  rf_assert(rf_focus(t2) == "<none>", "made by no press: nothing back: \{rf_focus(t2)}")
+  t2.dispose()
+  // a screen reader activates B, whose press opens it
+  let o3 = signals::signal(false)
+  let t3 = rf_nested(fn(_) { () }, fn() { o3.set(true) }, o3)
+  match t3.query(view::Role::Button, label="B") {
+    Some(s) => t3.act_on(s, view::Action::Activate)
+    None => rf_assert(false, "B read out")
+  }
+  t3.frame()
+  rf_assert(o3.get(), "a screen reader's Activate of B opens it")
+  rf_close(t3)
+  rf_assert(rf_focus(t3) == "B", "back on B: \{rf_focus(t3)}")
+  t3.dispose()
+}
+
+/// A dialog `open` shows (closed by its Close), buttons "B" (opens nothing, takes `act` and keys) and "C" (opens it).
+fn rf_code(open : signals::Signal[Bool], build : (view::View, view::View) -> Unit) -> ui::Tester {
+  ui::Tester::tree(fn(root : view::View) {
+    root.width(390.0).height(600.0).gap(8.0)
+    let b = headless::button(root, fn() { "B" }, fn(_) { () }, fn(bv, _) { bv.width(80.0).height(32.0) |> ignore })
+    b.on_action("rf.act", fn(_) { true }) |> ignore
+    b.on_key(fn(_k) { b.has_focus_within() }) |> ignore
+    headless::button(root, fn() { "C" }, fn(_) { open.set(true) }, fn(bv, _) { bv.width(80.0).height(32.0) |> ignore }) |> ignore
+    root.show(fn() { open.get() }, fn(slot) {
+      headless::dialog(slot, fn() { "Dialog" }, fn() { true }, fn() { open.set(false) }, fn(d, _) {
+        d.width(200.0).height(100.0)
+        headless::button(d, fn() { "Close" }, fn(_) { open.set(false) }, fn(bv, _) { bv.width(80.0).height(32.0) |> ignore }) |> ignore
+      }) |> ignore
+    })
+    build(root, b)
+  })
+}
+
+test "kit default return focus: what code presses is no person's act, in a reaction or a moment" {
+  // a reaction presses B; later, unrelated, the app opens the dialog: nothing back
+  let open = signals::signal(false)
+  let trig = signals::signal(false)
+  let t = rf_code(open, fn(root, b) {
+    root.reacts(fn() { trig.get() }, fn(on) { if on { b.press() |> ignore } }, at_start=false)
+  })
+  trig.set(true)
+  t.frame()
+  open.set(true)
+  t.frame()
+  rf_close(t)
+  rf_assert(rf_focus(t) == "<none>", "B pressed by a reaction: nothing back: \{rf_focus(t)}")
+  // then the person presses C, which opens it: back on C
+  t.click(view::Role::Button, label="C")
+  rf_close(t)
+  rf_assert(rf_focus(t) == "C", "the person's press on C after it: back on C: \{rf_focus(t)}")
+  t.dispose()
+  // a moment come due presses B; later the app opens it: nothing back
+  let open2 = signals::signal(false)
+  let t2 = rf_code(open2, fn(root, b) {
+    root.at_moment(100.0, fn() { b.press() |> ignore }) |> ignore
+  })
+  t2.run_for(200.0)
+  open2.set(true)
+  t2.frame()
+  rf_close(t2)
+  rf_assert(rf_focus(t2) == "<none>", "B pressed at a moment: nothing back: \{rf_focus(t2)}")
+  t2.dispose()
+}
+
+test "kit default return focus: an action, a key or a stroke code dispatches in a person's press leave the press its act" {
+  for way in ["action", "key", "stroke"] {
+    let open = signals::signal(false)
+    let tree_ref : signals::Ref[Option[view::Tree]] = signals::ref_new(None)
+    let t = ui::Tester::tree(fn(root : view::View) {
+      root.width(390.0).height(600.0).gap(8.0)
+      tree_ref.v = Some(root.tree)
+      root.keymap(view::Keymap::new([view::Binding::{ keys: [view::Stroke::{ code: 1000 + 113, mods: 0 }], action: "rf.act", when: .Always }]))
+      let b = headless::button(root, fn() { "B" }, fn(_) { () }, fn(bv, _) { bv.width(80.0).height(32.0) |> ignore })
+      b.on_action("rf.act", fn(_) { true }) |> ignore
+      root.on_key(fn(_k) { true }) |> ignore
+      headless::button(root, fn() { "Outer" }, fn(_) {
+        match tree_ref.v {
+          Some(tr) =>
+          match way {
+            "action" => tr.ask_action("rf.act", tr.logic_at(), from=Some(b.id())) |> ignore
+            "key" => tr.key_at(1000 + 120, 0, tr.logic_at()) |> ignore
+            _ => view::Tree::stroke(tr, 1000 + 113, 0, tr.logic_at(), from=Some(b.id()), facts=[]) |> ignore
+          }
+          None => ()
+        }
+        open.set(true)
+      }, fn(bv, _) { bv.width(80.0).height(32.0) |> ignore }) |> ignore
+      root.show(fn() { open.get() }, fn(slot) {
+        headless::dialog(slot, fn() { "Dialog" }, fn() { true }, fn() { open.set(false) }, fn(d, _) {
+          d.width(200.0).height(100.0)
+          headless::button(d, fn() { "Close" }, fn(_) { open.set(false) }, fn(bv, _) { bv.width(80.0).height(32.0) |> ignore }) |> ignore
+        }) |> ignore
+      })
+    })
+    t.click(view::Role::Button, label="Outer")
+    rf_assert(open.get(), "\{way}: Outer opens it")
+    rf_close(t)
+    rf_assert(rf_focus(t) == "Outer", "\{way}: back on Outer, what the person pressed: \{rf_focus(t)}")
+    t.dispose()
+  }
+}
+
+/// Nodes "A" and "B" that take a key (F1, 1000 + a char none types: `k_code`) with no focus needed: A passes it on, B
+/// opens the dialog; "Before" a button; "Default" a default button (Enter where nothing with the focus takes it) that
+/// opens the dialog.
+fn rf_keys(open : signals::Signal[Bool], a_takes : Bool, with_a : Bool, a_opens? : Bool, b_takes? : Bool) -> ui::Tester {
+  let a_opens = a_opens.unwrap_or(false)
+  let b_takes = b_takes.unwrap_or(true)
+  ui::Tester::tree(fn(root : view::View) {
+    root.width(390.0).height(600.0).gap(8.0)
+    headless::button(root, fn() { "Before" }, fn(_) { () }, fn(bv, _) { bv.width(80.0).height(32.0) |> ignore }) |> ignore
+    let b = headless::button(root, fn() { "B" }, fn(_) { () }, fn(bv, _) { bv.width(80.0).height(32.0) |> ignore })
+    b.on_key(fn(k) {
+      if k.code == rf_k_code && b_takes {
+        open.set(true)
+        true
+      } else {
+        false
+      }
+    }) |> ignore
+    if with_a {
+      let a = headless::button(root, fn() { "A" }, fn(_) { () }, fn(bv, _) { bv.width(80.0).height(32.0) |> ignore })
+      a.on_key(fn(k) {
+        if k.code == rf_k_code && a_opens {
+          open.set(true)
+        }
+        k.code == rf_k_code && a_takes
+      }) |> ignore
+    }
+    root.show(fn() { open.get() }, fn(slot) {
+      headless::dialog(slot, fn() { "Dialog" }, fn() { true }, fn() { open.set(false) }, fn(d, _) {
+        d.width(200.0).height(100.0)
+        headless::button(d, fn() { "Close" }, fn(_) { open.set(false) }, fn(bv, _) { bv.width(80.0).height(32.0) |> ignore }) |> ignore
+      }) |> ignore
+    })
+  })
+}
+
+let rf_k_code : Int = 1000 + 0x2603
+
+test "kit default return focus: a key with no focus: back on the node that took it" {
+  // A asked first passes it on, B takes it and opens the dialog
+  let open = signals::signal(false)
+  let t = rf_keys(open, false, true)
+  t.key(rf_k_code)
+  rf_assert(open.get(), "B took the key and opened it")
+  rf_close(t)
+  rf_assert(rf_focus(t) == "B", "the focus nowhere as it opened: back on B, which took the key: \{rf_focus(t)}")
+  t.dispose()
+  // B the only one taking it
+  let open2 = signals::signal(false)
+  let t2 = rf_keys(open2, false, false)
+  t2.key(rf_k_code)
+  rf_close(t2)
+  rf_assert(rf_focus(t2) == "B", "B alone: back on B: \{rf_focus(t2)}")
+  t2.dispose()
+  // the focus on Before as the key comes: back on Before, what had the focus as it opened
+  let open3 = signals::signal(false)
+  let t3 = rf_keys(open3, false, true)
+  t3.tab()
+  rf_assert(rf_focus(t3) == "Before", "the focus on Before")
+  t3.key(rf_k_code)
+  rf_close(t3)
+  rf_assert(rf_focus(t3) == "Before", "back on Before, which had the focus: \{rf_focus(t3)}")
+  t3.dispose()
+}
+
+test "kit default return focus: a handler that opens a layer but takes no key: nothing back to it" {
+  // A opens it in its handler and says it took no key, nothing else takes it: nothing back
+  let open = signals::signal(false)
+  let t = rf_keys(open, false, true, a_opens=true, b_takes=false)
+  t.key(rf_k_code)
+  rf_assert(open.get(), "A's handler opened it")
+  rf_close(t)
+  rf_assert(rf_focus(t) == "<none>", "no node took the key: nothing back: \{rf_focus(t)}")
+  t.dispose()
+  // A opens it and takes no key, B takes it: back on B
+  let open2 = signals::signal(false)
+  let t2 = rf_keys(open2, false, true, a_opens=true)
+  t2.key(rf_k_code)
+  rf_close(t2)
+  rf_assert(rf_focus(t2) == "B", "B took the key: back on B: \{rf_focus(t2)}")
+  t2.dispose()
+}
+
+test "kit default return focus: a handler that makes a dialog at once and takes no key: nothing back to it" {
+  let opened = signals::signal(false)
+  let made = signals::ref_new(false)
+  let t = ui::Tester::tree(fn(root : view::View) {
+    root.width(390.0).height(600.0)
+    let a = headless::button(root, fn() { "A" }, fn(_) { () }, fn(n, _) { n.width(80.0).height(32.0) |> ignore })
+    a.on_key(fn(k) {
+      if k.code != ui::key_code_f1 || made.v {
+        return false
+      }
+      opened.set(true)
+      // (made in the handler, before it says it took no key)
+      root.show(fn() { opened.get() }, fn(slot) {
+        headless::dialog(slot, fn() { "Dialog" }, fn() { true }, fn() { opened.set(false) }, fn(panel, _) {
+          panel.width(200.0).height(100.0)
+          headless::button(panel, fn() { "Close" }, fn(_) { opened.set(false) }, fn(n, _) { n.width(80.0).height(32.0) |> ignore }) |> ignore
+          made.v = true
+        }) |> ignore
+      })
+      false
+    }) |> ignore
+  })
+  t.key(ui::key_code_f1)
+  rf_assert(made.v && opened.get(), "made in A's handler")
+  rf_close(t)
+  rf_assert(rf_focus(t) == "<none>", "A took no key: nothing back to it: \{rf_focus(t)}")
+  t.dispose()
+}
+
+// (Enter presses a default only in a modal layer where it is the one default: view/src/default_press.pion 51)
+fn rf_check_default_key(held : Bool) -> Unit {
+  let open = signals::signal(false)
+  let buttons : Array[view::View] = []
+  let passive : Array[view::View] = []
+  let hits = signals::ref_new(0)
+  let t = ui::Tester::tree(fn(root : view::View) {
+    root.box(fn(layer) {
+      layer.width(400.0).height(300.0).modal(true)
+      passive.push(layer.box(fn(n) {
+        n.width(90.0).height(30.0).focusable(true, keys=0)
+        .says(Some(view::said(view::Role::Group, label="Before"))) |> ignore
+      }))
+      buttons.push(headless::button(layer, fn() { "Default" }, fn(_) {
+        hits.v = hits.v + 1
+        open.set(true)
+      }, fn(b, _) { b.width(90.0).height(30.0) |> ignore }, default_on=fn() { true }))
+      layer.show(fn() { open.get() }, fn(slot) {
+        headless::dialog(slot, fn() { "Inner" }, fn() { open.get() }, fn() { open.set(false) }, fn(d, _) {
+          d.width(200.0).height(100.0)
+          headless::button(d, fn() { "Close" }, fn(_) { open.set(false) }, fn(b, _) { b.width(80.0).height(32.0) |> ignore }) |> ignore
+        }) |> ignore
+      })
+    }) |> ignore
+  })
+  t.frame()
+  let b = buttons[0]
+  if held { t.tab() }
+  let initial = match t.focused() { Some(n) => n.label, None => "" }
+  debug_assert(initial == (if held { "Before" } else { "" }), "initial [" + initial + "]")
+  let from = if held { Some(passive[0].id()) } else { None }
+  debug_assert(b.tree.default_of(from) == Some(b.id()), "Default is the unique eligible default")
+  t.key(ui::key_enter)
+  t.frame()
+  debug_assert(hits.v == 1 && open.get() && t.query(view::Role::Dialog, label="Inner") is Some(_), "one actual Enter opened Inner")
+  t.key(ui::key_escape)
+  t.run_for(300.0)
+  debug_assert(!open.get() && t.query(view::Role::Dialog, label="Inner") is None, "inner closed")
+  let final_focus = match t.focused() { Some(n) => n.label, None => "" }
+  debug_assert(final_focus == (if held { "Before" } else { "Default" }), "wrong return")
+  t.dispose()
+}
+
+test "kit default return focus: Enter on the default button with no focus: back on it" { rf_check_default_key(false) }
+test "kit default return focus: Enter on the default button, the focus on what takes no Enter: back on that" { rf_check_default_key(true) }

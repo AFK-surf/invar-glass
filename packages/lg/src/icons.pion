@@ -1,0 +1,257 @@
+// Toolbar symbols and the floating back navigation control.
+
+import "headless"
+import "icons"
+import "motion"
+import "paint"
+import "ui"
+import "view"
+
+/// Standard pure-vector App icon set for floating chrome, toolbars, navigation bars, and composers.
+#derive(Eq)
+pub enum IconKind {
+  ChevronLeft
+  ChevronRight
+  ChevronDown
+  Search
+  Plus
+  Paperclip
+  ArrowUp
+  ArrowDown
+  Pin
+  Mic
+  MicOff
+  Volume
+  Phone
+  Users
+  UserPlus
+  Info
+  Settings
+  Share
+  More
+  Close
+  Check
+  Copy
+  Sidebar
+  Sparkles
+  Bell
+  Lock
+  Hash
+  Filter
+  Trash
+  Edit
+  Refresh
+  Minus
+  Home
+  Sliders
+  Layers
+  Heart
+  User
+  Eye
+  Sun
+  Moon
+  HeartFilled
+  LayersFilled
+  MoonFilled
+  SettingsFilled
+  SlidersFilled
+  SparklesFilled
+  SunFilled
+  Wifi
+  Bluetooth
+  AirDrop
+  Message
+}
+
+fn icon_name(kind : IconKind) -> String {
+  match kind {
+    ChevronLeft => "chevron-left"
+    ChevronRight => "chevron-right"
+    ChevronDown => "chevron-down"
+    Search => "search"
+    Plus => "plus"
+    Paperclip => "paperclip"
+    ArrowUp => "arrow-up"
+    ArrowDown => "arrow-down"
+    Pin => "pin"
+    Mic => "mic"
+    MicOff => "mic-off"
+    Volume => "volume"
+    Phone => "phone"
+    Users => "users"
+    UserPlus => "user-plus"
+    Info => "info"
+    Settings => "settings"
+    Share => "share"
+    More => "more-horizontal"
+    Close => "close"
+    Check => "check"
+    Copy => "copy"
+    Sidebar => "sidebar"
+    Sparkles => "sparkles"
+    Bell => "bell"
+    Lock => "lock"
+    Hash => "hash"
+    Filter => "filter"
+    Trash => "trash"
+    Edit => "edit"
+    Refresh => "refresh"
+    Minus => "minus"
+    Home => "home"
+    Sliders => "sliders"
+    Layers => "layers"
+    Heart => "heart"
+    User => "user"
+    Eye => "eye"
+    Sun => "sun"
+    Moon => "moon"
+    HeartFilled => "heart-filled"
+    LayersFilled => "layers-filled"
+    MoonFilled => "moon-filled"
+    SettingsFilled => "settings-filled"
+    SlidersFilled => "sliders-filled"
+    SparklesFilled => "sparkles-filled"
+    SunFilled => "sun-filled"
+    Wifi => "wifi"
+    Bluetooth => "bluetooth"
+    AirDrop => "airdrop"
+    Message => "chat"
+  }
+}
+
+pub fn icon_shapes(kind : IconKind, size : Double, ink : Int64) -> Array[paint::Shape] {
+  icons::icon_shapes(icon_name(kind), size, ink)
+}
+
+/// Pure-vector Apple icon view node. Automatically follows `lg::colors().content` when `ink` is omitted.
+pub fn icon_node(
+  parent : view::View,
+  kind : IconKind,
+  size~ : Double = 16.0,
+  ink? : () -> Int64,
+  loc~ : String = "",
+) -> view::View {
+  let color_fn = match ink {
+    Some(f) => f
+    None => fn() -> Int64 { colors_in(parent).content }
+  }
+  icons::icon_node(parent, icon_name(kind), size=size, ink=color_fn, loc=loc)
+}
+
+/// Floating single-layer Liquid Glass back navigation island (`36×36` circular `<` island when
+/// `label == ""`, or `< Label` capsule island when a label is provided; guaranteed >= `ui::room_least()` hit area:
+/// 36pt with a pointer, 44pt under a finger).
+pub fn liquid_back_button_node(
+  parent : view::View,
+  press : () -> Unit,
+  label~ : () -> String = fn() { "" },
+  height~ : Double = 36.0,
+  loc~ : String = "",
+) -> view::View {
+  let hit_h = dmax(height, ctrl_hit_least())
+  let hit_out = (hit_h - height) / 2.0
+  let r = height / 2.0
+  headless::button(
+    loc=loc,
+    parent,
+    fn() {
+      let l = label()
+      if l != "" { l } else { "Back" }
+    },
+    fn(_e) -> Unit { press() },
+    fn(b : view::View, btn : headless::Button) -> Unit {
+      let hl = InteractiveHighlight::new()
+      hl.attach(b)
+      let press_way = motion::NodeWay::new(0.0)
+      b
+      .row(view::Live::Is(true))
+      .lines_up(view::Live::Is(Some(view::Along::Middle)))
+      .lies_along(view::Live::Is(view::Lies::Middle))
+      .height(view::Live::Is(Some(hit_h)))
+      .shrink(view::Live::Is(0.0))
+      if hit_out > 0.0 {
+        let _ = b.margin(view::Live::Is((0.0, -hit_out, 0.0, -hit_out)))
+      }
+      b.gesture(
+        ui::touch_slop(),
+        press=fn(d : view::Drag) -> Unit {
+          hl.down(d.x, d.y, d.w, d.h)
+          press_way.go(b, 1.0, motion::backdrop_press_spring)
+        },
+        tap=fn(_d : view::Drag) -> Unit {
+          hl.up()
+          press_way.go(b, 0.0, motion::backdrop_press_spring)
+          btn.press()
+        },
+        drag=fn(d : view::Drag) -> Unit {
+          match d.kind {
+            Down | Moved => hl.moved(d.x, d.y)
+            Up => {
+              hl.up()
+              press_way.go(b, 0.0, motion::backdrop_press_spring)
+              if d.x >= 0.0 && d.x <= d.w && d.y >= 0.0 && d.y <= d.h {
+                btn.press()
+              }
+            }
+            Off => {
+              hl.up()
+              press_way.go(b, 0.0, motion::backdrop_press_spring)
+            }
+          }
+        },
+      )
+      let _ = b.box(fn(island : view::View) -> Unit {
+        let has_label = fn() -> Bool { label() != "" }
+        island
+        .row(view::Live::Is(true))
+        .lines_up(view::Live::Is(Some(view::Along::Middle)))
+        .lies_along(view::Live::Is(view::Lies::Middle))
+        .height(view::Live::Is(Some(height)))
+        .min_width(view::Live::Is(Some(height)))
+        .width(view::Live::By(fn() { if has_label() { None } else { Some(height) } }))
+        .padding(view::Live::By(fn() { if has_label() { (9.0, 0.0, 13.0, 0.0) } else { (0.0, 0.0, 0.0, 0.0) } }))
+        .gap(view::Live::By(fn() { if has_label() { 3.0 } else { 0.0 } }))
+        .radius(view::Live::Is(r))
+        .shadow(view::Live::By(fn() { lg_bar_pill_shadow(is_dark_in(island)) }))
+        .shadow_outside(view::Live::Is(true))
+        .glass(view::Live::By(fn() {
+          let sp = if hl.pressed(island) > 0.001 {
+            let (w, h) = hl.size.get()
+            if w > 0.0 && h > 0.0 { Some(hl.spot(island, w, h)) } else { None }
+          } else {
+            None
+          }
+          Some(liquid_bar_pill_glass(spot?=sp, adaptive=true, dark=is_dark_in(island)))
+        }))
+        .edge(view::Live::By(fn() { if island.glass_solid() || ui::glass_solid() { lg_solid_edge(is_dark_in(island)) } else { (0.0, clear) } }))
+        .scale(
+          view::Live::By(fn() {
+            if ui::reduced_motion() { 1.0 } else { lerp(1.0, 0.96, clamp(press_way.shown(island), 0.0, 1.0)) }
+          }),
+          about=view::Pivot::At(0.5, 0.5),
+        )
+        lg_focus_ring(island, fn() { btn.focus_shown() })
+        island.box(fn(ov : view::View) -> Unit {
+          let _ = ov
+          .over(view::Live::Is(true))
+          .points(view::Live::Is(false))
+          .radius(view::Live::Is(r))
+          .ground(view::Live::By(fn() { liquid_press_ink(solid=island.glass_solid() || ui::glass_solid(), dark=is_dark_in(ov)) }))
+          .alpha(view::Live::By(fn() { clamp(press_way.shown(ov), 0.0, 1.0) }))
+        })
+        icon_node(island, IconKind::ChevronLeft, size=17.0, ink=fn() { colors_in(island).content })
+        island.show(
+          has_label,
+          fn(lbl_slot : view::View) -> Unit {
+            let _ = lbl_slot.box(fn(w : view::View) -> Unit {
+              let _ = w
+              .words(view::Live::By(label), look=words_at(14.0, weight=500))
+              .ink(view::Live::By(fn() { colors_in(w).content }))
+            })
+          },
+          at_once=true,
+        )
+      })
+    },
+  )
+}

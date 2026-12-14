@@ -1,0 +1,22 @@
+[package]
+name = "lg"
+version = "0.1.0"
+
+license = "MIT AND Apache-2.0"
+[dependencies]
+color = { workspace = true }
+icons = { workspace = true }
+halt = { workspace = true }
+hostapi = { workspace = true }
+dmath = { workspace = true }
+signals = { workspace = true }
+paint = { workspace = true }
+text = { workspace = true }
+view = { workspace = true }
+headless_core = { workspace = true }
+headless = { workspace = true }
+ui = { workspace = true }
+motion = { workspace = true }
+
+[render_thread]
+enabled = true

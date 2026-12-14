@@ -1,0 +1,532 @@
+// Ported from Kyant0/AndroidLiquidGlass (Apache-2.0): the catalog's colours, sizes and type, light and dark, each as
+// the catalog's own component or page writes it (LiquidButton.kt, LiquidToggle.kt, LiquidSlider.kt,
+// LiquidBottomTabs.kt, DialogContent.kt, ControlCenterContent.kt, ProgressiveBlurContent.kt, MagnifierContent.kt),
+// as the window's tree reads them. Colours are 0xRRGGBBAA; a Compose `Color(0xFFrrggbb).copy(a)` is rrggbb at a × 255.
+
+import "dmath"
+import "hostapi"
+import "signals"
+import "ui"
+import "view"
+
+struct DoubleCell {
+  mut v : Double
+}
+
+fn fref(v : Double) -> DoubleCell {
+  DoubleCell::{ v }
+}
+
+fn opt_bool_eq(a : Option[Bool], b : Option[Bool]) -> Bool {
+  match (a, b) {
+    (None, None) => true
+    (Some(x), Some(y)) => x == y
+    _ => false
+  }
+}
+
+/// Light or dark as the app says (None: as the window is, its theme's `dark`).
+let dark_said : signals::Signal[Option[Bool]] = signals::signal_by(None, same=opt_bool_eq)
+
+/// Tree-scoped dark-mode context (`Some(true)` = dark, `Some(false)` = light, `None` = inherit global `set_dark` / window theme).
+/// Marked `broadcast=true` so switching an entire subtree's theme via `provide_dark_by` or `<lg::Theme dark_by={...}>`
+/// never triggers false `[FAN_OUT]` halts in `Tester` while keeping non-theme fan-out checks intact.
+let dark_ctx_ref : ui::Context[Option[Bool]] = ui::Context::new(fn() { None }, same=opt_bool_eq, broadcast=true)
+
+/// Return the tree-scoped dark-mode `ui::Context` used by `packages/lg` components (crossing Portals via `View::show_scoped` / `inherit_context_from`).
+pub fn dark_ctx() -> ui::Context[Option[Bool]] {
+  dark_ctx_ref
+}
+
+/// Scope a fixed light or dark appearance (`Some(true)` / `Some(false)`, or `None` to reset a subtree back to global `set_dark` / window theme) to `parent` and its descendants (including anchored Portals).
+pub fn provide_dark(parent : view::View, dark : Option[Bool]) -> Unit {
+  dark_ctx_ref.provide_is(parent, dark)
+}
+
+/// Scope a reactive light or dark appearance to `parent` and its descendants (including anchored Portals).
+/// `dark_by` should depend only on low-frequency theme signals (its broadcast context memo exempts subtree wakeups from `fanout_limit`).
+pub fn provide_dark_by(parent : view::View, dark : () -> Option[Bool]) -> Unit {
+  dark_ctx_ref.provide_by(parent, dark)
+}
+
+/// Mount a container box that scopes a light/dark appearance override (`dark=true`/`false`, reactive `dark_by`, or omitted to reset a nested subtree back to global `set_dark` / window theme) to `body` and any Portals anchored inside it.
+/// When both `dark` and `dark_by` are provided, `dark_by` takes precedence (matching `*_by` across `packages/lg`).
+pub fn theme_node(
+  parent : view::View,
+  body : (view::View) -> Unit,
+  dark? : Bool,
+  dark_by? : () -> Option[Bool],
+  loc~ : String = "",
+) -> view::View {
+  parent.box(loc=loc, fn(host : view::View) -> Unit {
+    match dark_by {
+      Some(get) => provide_dark_by(host, get)
+      None => provide_dark(host, dark)
+    }
+    body(host)
+  })
+}
+
+/// Light or dark from now on (None: as the window is).
+pub fn set_dark(dark : Option[Bool]) -> Unit {
+  // Full-page theme switch notifies all theme-bound nodes; temporarily exempt from fanout_limit.
+  let prev = signals::fanout_limit.v
+  signals::fanout_limit.v = 0
+  dark_said.set(dark)
+  signals::fanout_limit.v = prev
+}
+
+/// Whether what is drawn now is drawn dark (the catalog's `!isSystemInDarkTheme()` turned round): the app's say, else
+/// the window's.
+pub fn is_dark() -> Bool {
+  match dark_said.get() {
+    Some(d) => d
+    None => ui::tree_theme().dark
+  }
+}
+
+/// The current global dark-mode override as set by `set_dark` (`Some(true)` / `Some(false)`, or `None` when following
+/// the window theme), read without establishing a signal subscription.
+pub fn dark_override() -> Option[Bool] {
+  dark_said.untracked()
+}
+
+/// Whether `v`'s subtree is drawn dark: nearest `provide_dark` / `dark_ctx()` provider (automatically bridging Portals), else global `is_dark()`.
+pub fn is_dark_in(v : view::View) -> Bool {
+  match dark_ctx_ref.get(v) {
+    Some(d) => d
+    None => is_dark()
+  }
+}
+
+/// Resolve an optional explicit `dark` override, defaulting to global `is_dark()`.
+fn resolve_dark(dark : Option[Bool]) -> Bool {
+  match dark {
+    Some(d) => d
+    None => is_dark()
+  }
+}
+
+/// The catalog's colours in one look (light or dark).
+pub struct Colors {
+  /// LiquidSlider's, LiquidBottomTabs', DialogContent's, ControlCenterContent's accentColor
+  pub accent : Int64
+  /// LiquidToggle's accentColor
+  pub toggle_on : Int64
+  /// LiquidToggle's and LiquidSlider's trackColor
+  pub track : Int64
+  /// LiquidBottomTabs' containerColor
+  pub container : Int64
+  /// DialogContent's containerColor
+  pub dialog_container : Int64
+  /// DialogContent's dimColor
+  pub scrim : Int64
+  /// DialogContent's, ProgressiveBlurContent's, MagnifierContent's contentColor
+  pub content : Int64
+  /// LiquidBottomTabs' lens's idle surface (Black or White at 10%)
+  pub lens_idle : Int64
+  /// ProgressiveBlurContent's tintColor
+  pub blur_tint : Int64
+  /// MagnifierContent's backgroundColor at 90%
+  pub paper : Int64
+}
+
+/// The light look's colours.
+pub let light : Colors = Colors::{
+  accent: 0x0088FFFFL,
+  toggle_on: 0x34C759FFL,
+  track: 0x7878802AL,
+  container: 0xFAFAFA66L,
+  dialog_container: 0xFAFAFA99L,
+  scrim: 0x29293A3BL,
+  content: 0x000000FFL,
+  lens_idle: 0x0000001AL,
+  blur_tint: 0xFFFFFFFFL,
+  paper: 0xFFFFFFE6L,
+}
+
+/// The dark look's colours.
+pub let dark : Colors = Colors::{
+  accent: 0x0091FFFFL,
+  toggle_on: 0x30D158FFL,
+  track: 0x78788037L,
+  container: 0x12121266L,
+  dialog_container: 0x12121266L,
+  scrim: 0x1212128FL,
+  content: 0xFFFFFFFFL,
+  lens_idle: 0xFFFFFF1AL,
+  blur_tint: 0x11131AFFL,
+  paper: 0x121212E6L,
+}
+
+let accent_override : signals::Signal[Option[Int64]] = signals::signal(None)
+
+/// Overrides the system accent colour reactively across all `lg` controls & surfaces (`None` restores default iOS Blue).
+pub fn set_accent(accent : Option[Int64]) -> Unit {
+  // Global accent switch notifies all theme-bound nodes; temporarily exempt from fanout_limit.
+  let prev = signals::fanout_limit.v
+  signals::fanout_limit.v = 0
+  accent_override.set(accent)
+  signals::fanout_limit.v = prev
+}
+
+/// Active accent override (`None` when using default Apple system blue).
+pub fn accent_override_now() -> Option[Int64] {
+  accent_override.get()
+}
+
+/// The colours for an explicit `dark` mode flag.
+pub fn colors_for(d : Bool) -> Colors {
+  let base = if d { dark } else { light }
+  match accent_override.get() {
+    Some(c) =>
+    Colors::{
+      accent: c,
+      toggle_on: base.toggle_on,
+      track: base.track,
+      container: base.container,
+      dialog_container: base.dialog_container,
+      scrim: base.scrim,
+      content: base.content,
+      lens_idle: base.lens_idle,
+      blur_tint: base.blur_tint,
+      paper: base.paper,
+    }
+    None => base
+  }
+}
+
+/// The colours for `v`'s subtree (`is_dark_in(v)`), reactive to nearest `provide_dark` / `dark_ctx()` provider.
+pub fn colors_in(v : view::View) -> Colors {
+  colors_for(is_dark_in(v))
+}
+
+/// The colours as a node is drawn now (light or dark: is_dark), read where they are drawn so they follow.
+pub fn colors() -> Colors {
+  colors_for(is_dark())
+}
+
+/// White, as a thumb's surface at rest and an accent button's words are.
+pub let white : Int64 = 0xFFFFFFFFL
+
+/// Black, a pressed bottom tab lens's 3% surface is of.
+pub let black : Int64 = 0x000000FFL
+
+/// Nothing at all.
+pub let clear : Int64 = 0x00000000L
+
+/// ControlCenterContent's containerColor: black at 5%.
+pub let tile_container : Int64 = 0x0000000DL
+
+/// ControlCenterContent's inactiveItemColor: white at 20%.
+pub let tile_inactive : Int64 = 0xFFFFFF33L
+
+/// ControlCenterContent's dimColor: black at 40% (the page under the control center).
+pub let tile_dim : Int64 = 0x00000066L
+
+/// Calibrated light-mode outside shadow for floating Liquid Glass controls (aligned with `glass_control_shadow()`).
+pub let shadow_default : (Double, Double, Int64) = (5.0, 2.0, 0x00000010L)
+
+/// LiquidToggle's and LiquidSlider's thumb's Shadow: radius 4, black at 5%, a sixth of it down.
+pub let shadow_thumb : (Double, Double, Int64) = (2.0, 4.0 / 6.0, 0x0000000DL)
+
+/// No shadow.
+pub let shadow_none : (Double, Double, Int64) = (0.0, 0.0, 0x00000000L)
+
+// Sizes (pt), calibrated for refined desktop & mobile density.
+
+/// LiquidButton: 30 high (regular capsule), 12 in at each side, 6 between what it holds.
+pub let button_h : Double = 32.0
+pub let button_px : Double = 12.0
+pub let button_gap : Double = 6.0
+
+/// LiquidToggle: its track 63 × 28, its thumb 37 × 24, 2 in, dragged 22 from end to end, 1.60 times as large held.
+pub let toggle_w : Double = 63.0
+pub let toggle_h : Double = 28.0
+pub let thumb_w : Double = 37.0
+pub let thumb_h : Double = 24.0
+pub let toggle_pad : Double = 2.0
+pub let toggle_drag : Double = 22.0
+pub let thumb_held_scale : Double = 1.60
+
+/// LiquidSlider: its track 6 high, its thumb 38 × 24, 38/24 times as large held (58 × 38 pressed).
+pub let slider_track_h : Double = 6.0
+pub let slider_thumb_w : Double = 38.0
+pub let slider_thumb_h : Double = 24.0
+/// How far either side of the Slider's thumb a finger still takes hold of it, and half the height it takes hold in
+/// (iOS 27 UISlider, measured: 23pt from the middle of its 38pt thumb holds, 25pt does not; 15pt above or below its
+/// middle holds, 16pt does not). A finger elsewhere on the track does nothing.
+pub let slider_touch_reach : Double = 4.0
+pub let slider_touch_half_h : Double = 15.5
+/// Resting Slider thumb drop shadow (blur sigma, y offset, black alpha), fitted to iOS 27 UISlider.
+pub let slider_thumb_shadow_blur : Double = 5.2
+pub let slider_thumb_shadow_dy : Double = 1.0
+pub let slider_thumb_shadow_alpha : Double = 0.14
+/// Held Slider droplet bezel-ring shadow (ring width, blur sigma, y offset, outward spread, black alpha light/dark),
+/// fitted to iOS 27 UISlider: a hollow capsule, so the droplet's middle casts no shadow.
+pub let slider_held_ring_width : Double = 6.5
+pub let slider_held_ring_blur : Double = 2.5
+pub let slider_held_ring_dy : Double = 7.25
+pub let slider_held_ring_spread : Double = 0.8
+pub let slider_held_ring_alpha : Double = 0.096
+pub let slider_held_ring_alpha_dark : Double = 0.217
+/// Held Toggle droplet bezel-ring shadow, fitted to iOS 27 UISwitch (same model as the Slider's).
+pub let toggle_held_ring_width : Double = 6.3
+pub let toggle_held_ring_blur : Double = 2.5
+pub let toggle_held_ring_dy : Double = 6.9
+pub let toggle_held_ring_spread : Double = 0.6
+pub let toggle_held_ring_alpha : Double = 0.105
+pub let toggle_held_ring_alpha_dark : Double = 0.255
+/// Held Segmented lens bezel-ring shadow, fitted to iOS 27 UISegmentedControl (a narrower, softer ring, faint on dark).
+pub let seg_held_ring_width : Double = 3.6
+pub let seg_held_ring_blur : Double = 3.0
+pub let seg_held_ring_dy : Double = 7.6
+pub let seg_held_ring_spread : Double = -0.5
+pub let seg_held_ring_alpha : Double = 0.108
+pub let seg_held_ring_alpha_dark : Double = 0.096
+pub let slider_thumb_held_scale : Double = 38.0 / 24.0
+/// Held droplet jelly (DampedDrag::use_jelly), fitted to iOS 27 UISlider drags at 90-700pt/s: stretch per pt/s of
+/// speed change, the oscillator's omega (1/s) and damping ratio, and the most it stretches or squashes (log scale).
+pub let lg_jelly_per_pt_s : Double = 0.0000675
+pub let lg_jelly_omega : Double = 10.0
+pub let lg_jelly_ratio : Double = 0.5
+pub let lg_jelly_gain : Double = lg_jelly_per_pt_s * lg_jelly_omega * lg_jelly_omega
+pub let lg_jelly_max : Double = 0.25
+/// How far a stretch goes before it eases off (log scale; tanh knee).
+pub let lg_jelly_stretch_soft : Double = 0.2
+/// How long a held finger may not move before the jelly takes it as stopped (ms).
+pub let lg_jelly_still_ms : Double = 50.0
+/// The time constant the finger's speed is smoothed over before it drives the jelly (ms).
+pub let lg_jelly_smooth_ms : Double = 130.0
+/// A stop's rebound: its kick eases off below this finger speed (pt/s), the rest scaled by the gain.
+pub let lg_jelly_stop_knee : Double = 45.0
+pub let lg_jelly_stop_gain : Double = 1.08
+
+/// LiquidBottomTabs: 60 high on phone, 4 in, its lens 52 high (30 - 4 = 26 concentric).
+pub let tabs_h : Double = 60.0
+pub let tabs_pad : Double = 4.0
+pub let tab_lens_h : Double = 52.0
+pub let tab_lens_held_scale : Double = 60.0 / 52.0
+pub let tab_held_scale : Double = 1.0
+
+/// DialogContent: 20 round it, its corners an overlay's 28, footer button inset 12 (28 - 12 = 16 concentric with 32pt buttons).
+pub let dialog_inset : Double = 20.0
+pub let dialog_radius : Double = 28.0
+pub let dialog_btn_inset : Double = 12.0
+
+/// ControlCenterContent: a tile 46 across, 10 apart, its corners half of it; what a tile holds 36 across.
+pub let tile_size : Double = 46.0
+pub let tile_gap : Double = 10.0
+pub let tile_inner : Double = 36.0
+
+/// AdaptiveLuminanceGlassContent: 124 across, its corners 20.
+pub let adaptive_size : Double = 124.0
+pub let adaptive_radius : Double = 20.0
+
+/// MagnifierContent: the lens 128 × 96, 80 over the cursor; the cursor 4 × 24; its page 24 in, its corners 32.
+pub let magnifier_w : Double = 128.0
+pub let magnifier_h : Double = 96.0
+pub let magnifier_over : Double = 80.0
+pub let cursor_w : Double = 4.0
+pub let cursor_h : Double = 24.0
+pub let page_pad : Double = 24.0
+pub let page_radius : Double = 28.0
+
+/// ProgressiveBlurContent: its band 128 high, blurred 8, the tint over 56% of it.
+pub let blur_band_h : Double = 128.0
+pub let blur_band_blur : Double = 8.0
+pub let blur_band_tint : Double = 0.56
+
+// Type (sp, mbui's points): the catalog's BasicText styles.
+
+/// Words `size` high at `weight`, on one line unless `wrap` (at most `lines` of them where `lines` > 0).
+pub fn words_at(size : Double, weight~ : Int = 400, wrap~ : Bool = false, lines~ : Int = 0) -> view::WordsLook {
+  view::WordsLook::{
+    size,
+    weight,
+    line: size * 1.4,
+    wrap,
+    tracking: if size >= 18.0 { view::Spacing::Points(-0.25) } else { view::Spacing::Points(0.0) },
+    balance: false,
+    max_lines: lines,
+    tabular: None,
+    diagonal_fractions: false,
+  }
+}
+
+/// A button's, a dialog's buttons' and the luminance's words: 14.
+pub let type_body : Double = 14.0
+
+/// A dialog's words: 14.
+pub let type_dialog_text : Double = 14.0
+
+/// A dialog's title: 20, medium.
+pub let type_title : Double = 20.0
+
+/// A tab's name: 11.
+pub let type_tab : Double = 11.0
+
+/// Compose's medium weight.
+pub let weight_medium : Int = 500
+
+/// The container corners `packages/lg` draws: an overlay's 28, a card's 20, a block's 12 (`r_overlay`, `r_card`,
+/// `r_block`). The rest follow from them: a control is a capsule (half its one-line height, rounder than the corner
+/// it stands in leaves it is fine, squarer is not), a nested block `max(R - pad, 12)`. The window's tree holds every
+/// frame a `ui::Tester` draws under `ui_theme()` to that (`ui::Tester::corner_faults`): a container off these three,
+/// or anything in a container's corner squarer than concentric, fails the test that draws it.
+pub let corner_ladder : Array[Double] = [28.0, 20.0, 12.0]
+
+/// UI theme in the catalog's look: its words and accent, and `lg`'s corner ladder (`corner_ladder`; capsules and
+/// circles are round by their shape and stand outside it).
+pub fn ui_theme() -> ui::Theme {
+  // (not is_dark(): with no say of the app's, that reads the tree's theme, which is this; the system's light or dark is
+  // the window's then)
+  let d = match dark_said.get() {
+    Some(dk) => dk
+    None => ui::system_dark_now()
+  }
+  let c = if d { dark } else { light }
+  let base = if d { ui::Theme::dark() } else { ui::Theme::light() }
+  ui::Theme::{
+    dark: base.dark,
+    bg: base.bg,
+    surface: base.surface,
+    fg: c.content,
+    muted: base.muted,
+    subtle: base.subtle,
+    faint: base.faint,
+    border: base.border,
+    line: base.line,
+    accent: c.accent,
+    on_accent: base.on_accent,
+    primary: base.primary,
+    on_primary: base.on_primary,
+    positive: base.positive,
+    danger: base.danger,
+    on_danger: base.on_danger,
+    hover: base.hover,
+    field_hover: base.field_hover,
+    focus: c.accent,
+    scrim: base.scrim,
+    shadow: base.shadow,
+    thumb: base.thumb,
+    radius: base.radius,
+    radius_lg: base.radius_lg,
+    radius_dialog: base.radius_dialog,
+    font: base.font,
+    font_sm: base.font_sm,
+    font_title: base.font_title,
+    font_heading: base.font_heading,
+    control_h: base.control_h,
+    focus_w: base.focus_w,
+    focus_gap: base.focus_gap,
+    raised: base.raised,
+    card: base.card,
+    accent_text: base.accent_text,
+    accent_bg: base.accent_bg,
+    danger_bg: base.danger_bg,
+    neutral: base.neutral,
+    selected: base.selected,
+    link: base.link,
+    warn: base.warn,
+    warn_ink: base.warn_ink,
+    lifted: base.lifted,
+    wash: base.wash,
+    sidebar: base.sidebar,
+    list: base.list,
+    text: base.text,
+    leading: base.leading,
+    radii: base.radii,
+    corner_ladder: corner_ladder.copy(),
+    corner_fit: None,
+    lit_apart: base.lit_apart,
+    lit_reach: base.lit_reach,
+    text_line: base.text_line,
+    tabular: base.tabular,
+  }
+}
+
+/// `c` at `share` of its opacity.
+pub fn alpha(c : Int64, share : Double) -> Int64 {
+  let a = (c & 0xFFL).to_double() * clamp(share, 0.0, 1.0)
+  (c & 0xFFFFFF00L) | a.round().to_int64()
+}
+
+/// `x` held within `lo` … `hi` (Kotlin's coerceIn).
+pub fn clamp(x : Double, lo : Double, hi : Double) -> Double {
+  if x < lo {
+    lo
+  } else if x > hi {
+    hi
+  } else {
+    x
+  }
+}
+
+/// `a` to `b` by `f` (Compose's lerp of floats).
+pub fn lerp(a : Double, b : Double, f : Double) -> Double {
+  a + (b - a) * f
+}
+
+/// Compose's lerp of two colours (Color.kt: through Oklab, alpha straight), `f` of the way from `a` to `b`.
+pub fn lerp_color(a : Int64, b : Int64, f : Double) -> Int64 {
+  let (al, aa, ab) = oklab_of(a)
+  let (bl, ba, bb) = oklab_of(b)
+  let alpha_a = (a & 0xFFL).to_double() / 255.0
+  let alpha_b = (b & 0xFFL).to_double() / 255.0
+  let (r, g, bl2) = srgb_of(lerp(al, bl, f), lerp(aa, ba, f), lerp(ab, bb, f))
+  let ch = fn(x : Double) -> Int64 { (clamp(x, 0.0, 1.0) * 255.0).round().to_int64() }
+  (ch(r) << 24) | (ch(g) << 16) | (ch(bl2) << 8) | ch(lerp(alpha_a, alpha_b, f))
+}
+
+fn to_linear(c : Double) -> Double {
+  if c <= 0.04045 {
+    c / 12.92
+  } else {
+    dmath::pow((c + 0.055) / 1.055, 2.4)
+  }
+}
+
+fn to_gamma(c : Double) -> Double {
+  if c <= 0.0031308 {
+    c * 12.92
+  } else {
+    1.055 * dmath::pow(c, 1.0 / 2.4) - 0.055
+  }
+}
+
+fn cbrt(x : Double) -> Double {
+  if x < 0.0 {
+    -dmath::pow(-x, 1.0 / 3.0)
+  } else {
+    dmath::pow(x, 1.0 / 3.0)
+  }
+}
+
+/// Oklab (Björn Ottosson's) of an 0xRRGGBBAA colour.
+fn oklab_of(c : Int64) -> (Double, Double, Double) {
+  let r = to_linear(((c >> 24) & 0xFFL).to_double() / 255.0)
+  let g = to_linear(((c >> 16) & 0xFFL).to_double() / 255.0)
+  let b = to_linear(((c >> 8) & 0xFFL).to_double() / 255.0)
+  let l = cbrt(0.4122214708 * r + 0.5363325363 * g + 0.0514459929 * b)
+  let m = cbrt(0.2119034982 * r + 0.6806995451 * g + 0.1073969566 * b)
+  let s = cbrt(0.0883024619 * r + 0.2817188376 * g + 0.6299787005 * b)
+  (
+    0.2104542553 * l + 0.7936177850 * m - 0.0040720468 * s,
+    1.9779984951 * l - 2.4285922050 * m + 0.4505937099 * s,
+    0.0259040371 * l + 0.7827717662 * m - 0.8086757660 * s,
+  )
+}
+
+/// sRGB (0-1 each) of an Oklab colour.
+fn srgb_of(l : Double, a : Double, b : Double) -> (Double, Double, Double) {
+  let l_ = l + 0.3963377774 * a + 0.2158037573 * b
+  let m_ = l - 0.1055613458 * a - 0.0638541728 * b
+  let s_ = l - 0.0894841775 * a - 1.2914855480 * b
+  let (l3, m3, s3) = (l_ * l_ * l_, m_ * m_ * m_, s_ * s_ * s_)
+  (
+    to_gamma(4.0767416621 * l3 - 3.3077115913 * m3 + 0.2309699292 * s3),
+    to_gamma(-1.2684380046 * l3 + 2.6097574011 * m3 - 0.3413193965 * s3),
+    to_gamma(-0.0041960863 * l3 - 0.7034186147 * m3 + 1.7076147010 * s3),
+  )
+}

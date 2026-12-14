@@ -1,0 +1,991 @@
+// Liquid Glass feedback, navigation and structured container components:
+// Toast, ProgressBar, ProgressRing, NavBar, Toolbar, List, and Disclosure.
+
+import "dmath"
+import "headless"
+import "motion"
+import "signals"
+import "ui"
+import "view"
+
+/// Semantic status for `liquid_toast_node`.
+#derive(Eq)
+pub enum LiquidStatus {
+  Info
+  Success
+  Warning
+  Error
+}
+
+/// Composable single-layer Liquid Glass toast capsule shell (`liquid_toast_glass`, `glass_overlay_shadow`,
+/// `shadow_outside(Is(true))`, solid-mode 1pt hairline fallback) for custom toast stacks and swipeable toaster layers.
+pub fn liquid_toast_shell_node(
+  parent : view::View,
+  body : (view::View) -> Unit,
+  radius~ : Double = ovl_toast_radius,
+  max_width~ : Double = 420.0,
+  solid? : () -> Int64,
+  loc~ : String = "",
+) -> view::View {
+  parent.box(loc=loc, fn(shell : view::View) -> Unit {
+    shell
+    .radius(view::Live::Is(radius))
+    .max_width(view::Live::Is(Some(max_width)))
+    .shadow(view::Live::By(fn() { glass_overlay_shadow_for(is_dark_in(shell)) }))
+    .shadow_outside(view::Live::Is(true))
+    .glass(
+      view::Live::By(fn() {
+        let s = match solid {
+          Some(f) => f()
+          None => clear
+        }
+        Some(liquid_toast_glass(solid=s, dark=is_dark_in(shell)))
+      }),
+    )
+    .edge(view::Live::By(fn() { if shell.glass_solid() { liquid_overlay_solid_edge_for(is_dark_in(shell)) } else { (0.0, clear) } }))
+    body(shell)
+  })
+}
+
+pub fn liquid_toast_node(
+  parent : view::View,
+  visible : () -> Bool,
+  title : () -> String,
+  subtitle~ : () -> String = fn() { "" },
+  status~ : LiquidStatus = LiquidStatus::Info,
+  action_label~ : () -> String = fn() { "" },
+  on_action? : () -> Unit,
+  on_dismiss? : () -> Unit,
+  loc~ : String = "",
+) -> view::View {
+  parent.box(loc=loc, fn(h : view::View) -> Unit {
+    let shown_visible = ovl_transitioned_bool(h, visible)
+    h.show(shown_visible, leave=motion::pop_out_ms, fn(s : view::View) -> Unit {
+      let (look, _) = motion::overlay_presence(s, enter=motion::pop_in, exit=motion::pop_out)
+      let drag_x = motion::NodeWay::new(0.0)
+      let drag_start_wx = ui::ref_new(0.0)
+      let drag_start_x = ui::ref_new(0.0)
+      s
+      .row(view::Live::Is(true))
+      .lines_up(view::Live::Is(Some(view::Along::Start)))
+      .gap(view::Live::Is(ovl_toast_gap))
+      .padding(view::Live::Is((ovl_toast_px, ovl_toast_py, ovl_toast_pr, ovl_toast_py)))
+      .radius(view::Live::Is(ovl_toast_radius))
+      .shadow(view::Live::By(fn() { glass_overlay_shadow_for(is_dark_in(s)) }))
+      .shadow_outside(view::Live::Is(true))
+      .glass(view::Live::By(fn() { Some(liquid_toast_glass(dark=is_dark_in(s))) }))
+      .edge(view::Live::By(fn() { if s.glass_solid() { liquid_overlay_solid_edge_for(is_dark_in(s)) } else { (0.0, clear) } }))
+      .alpha(view::Live::By(fn() { look().alpha * clamp(1.0 - drag_x.shown(s).abs() / 240.0, 0.0, 1.0) }))
+      .scale(view::Live::By(fn() { look().sx }))
+      .offset(view::Live::By(fn() { (drag_x.shown(s), 0.0) }))
+      .says(view::Live::By(fn() { Some(view::said(view::Role::Status, label=title(), description=subtitle())) }))
+      match on_dismiss {
+        Some(dismiss) => {
+          let _ = s.gesture(
+            ui::touch_slop(),
+            press=fn(d : view::Drag) -> Unit {
+              drag_start_wx.v = d.wx
+              drag_start_x.v = drag_x.value_at(d.at)
+            },
+            drag=fn(d : view::Drag) -> Unit {
+              match d.kind {
+                Down | Moved => drag_x.put(drag_start_x.v + (d.wx - drag_start_wx.v))
+                Up | Off => {
+                  let cur = drag_x.value_at(d.at)
+                  let vx = d.vx()
+                  let is_up = match d.kind { Up => true; _ => false }
+                  let should_dismiss = is_up && (cur.abs() > 72.0 || vx.abs() > 0.45)
+                  if should_dismiss {
+                    let dir = if cur >= 0.0 { 1.0 } else { -1.0 }
+                    drag_x.go(s, dir * 240.0, motion::move_damped, velocity=vx)
+                    dismiss()
+                  } else {
+                    drag_x.go(s, 0.0, motion::move_damped, velocity=vx)
+                  }
+                }
+              }
+            },
+          )
+        }
+        None => ()
+      }
+      s.box(fn(ic : view::View) -> Unit {
+        let _ = ic
+        .width(view::Live::Is(Some(ovl_toast_icon_size)))
+        .height(view::Live::Is(Some(ovl_toast_icon_size)))
+        .margin(view::Live::Is((0.0, ovl_first_line_icon_pt, 0.0, 0.0)))
+        .shrink(view::Live::Is(0.0))
+        .shapes(view::Live::By(fn() { ovl_status_shapes(status, ovl_toast_icon_size, ovl_status_color(status, is_dark_in(ic))) }))
+      })
+      s.box(fn(col : view::View) -> Unit {
+        col.grow(view::Live::Is(1.0)).basis(view::Live::Is(Some(0.0))).min_width(view::Live::Is(Some(0.0))).gap(view::Live::Is(ovl_text_gap))
+        col.box(fn(w : view::View) -> Unit {
+          let _ = w
+          .words(view::Live::By(title), look=words_at(ovl_type_body, weight=weight_medium, wrap=true))
+          .ink(view::Live::By(fn() { colors_in(w).content }))
+        })
+        col.show(fn() { subtitle() != "" }, fn(sub : view::View) -> Unit {
+          let _ = sub
+          .words(view::Live::By(subtitle), look=words_at(ovl_type_sub, wrap=true))
+          .ink(view::Live::By(fn() { ovl_muted_ink(is_dark_in(sub)) }))
+        })
+      })
+      match on_action {
+        Some(act) =>
+        s.show(fn() { action_label() != "" }, fn(slot : view::View) -> Unit {
+          let _ = headless::button(slot, action_label, fn(_e) -> Unit { act() }, loc=loc, fn(b : view::View, btn : headless::Button) -> Unit {
+            let press_scale = motion::NodeWay::new(0.0)
+            b.reacts(at_start=false, fn() { btn.pressed() }, fn(on : Bool) -> Unit {
+              press_scale.go(b, if on { 1.0 } else { 0.0 }, motion::snappy_damped)
+            })
+            b
+            .row(view::Live::Is(true))
+            .lines_up(view::Live::Is(Some(view::Along::Middle)))
+            .lies_along(view::Live::Is(view::Lies::Middle))
+            .height(view::Live::Is(Some(ovl_toast_action_h)))
+            .padding(view::Live::Is((ovl_toast_action_px, 0.0, ovl_toast_action_px, 0.0)))
+            .radius(view::Live::Is(ovl_toast_action_h / 2.0))
+            .scale(view::Live::By(fn() { 1.0 - 0.08 * clamp(press_scale.shown(b), 0.0, 1.0) }))
+            let hover_t = motion::hover_fade(b, fn() { btn.hovered() })
+            let press_t = motion::hover_fade(b, fn() { btn.pressed() }, duration_ms=motion::pointer_tap_ms)
+            b.ground(
+              view::Live::By(fn() {
+                let d = is_dark_in(b)
+                let base = ovl_action_pill_ground(d)
+                let h_v = hover_t()
+                let p_v = press_t()
+                let with_h = if h_v > 0.001 { over(base, alpha(ovl_row_hover(d), h_v)) } else { base }
+                if p_v > 0.001 { over(with_h, alpha(ovl_row_press(d), p_v)) } else { with_h }
+              }),
+            )
+            lg_focus_ring(b, fn() { btn.focus_shown() })
+            let _ = b.box(fn(w : view::View) -> Unit {
+              let _ = w
+              .words(view::Live::By(action_label), look=words_at(ovl_type_sub, weight=weight_medium))
+              .ink(view::Live::By(fn() { colors_in(w).content }))
+            })
+          })
+        })
+        None => ()
+      }
+      match on_dismiss {
+        Some(dismiss) => {
+          let _ = headless::button(s, fn() { "Dismiss" }, fn(_e) -> Unit { dismiss() }, loc=loc, fn(b : view::View, btn : headless::Button) -> Unit {
+            let press_scale = motion::NodeWay::new(0.0)
+            b.reacts(at_start=false, fn() { btn.pressed() }, fn(on : Bool) -> Unit {
+              press_scale.go(b, if on { 1.0 } else { 0.0 }, motion::snappy_damped)
+            })
+            b
+            .width(view::Live::Is(Some(ovl_toast_close_size)))
+            .height(view::Live::Is(Some(ovl_toast_close_size)))
+            .shrink(view::Live::Is(0.0))
+            .radius(view::Live::Is(ovl_toast_close_size / 2.0))
+            .lines_up(view::Live::Is(Some(view::Along::Middle)))
+            .lies_along(view::Live::Is(view::Lies::Middle))
+            .scale(view::Live::By(fn() { 1.0 - 0.08 * clamp(press_scale.shown(b), 0.0, 1.0) }))
+            ovl_attach_row_ground(b, fn() { btn.hovered() }, fn() { btn.pressed() })
+            lg_focus_ring(b, fn() { btn.focus_shown() })
+            let _ = b.box(fn(ic : view::View) -> Unit {
+              let _ = ic
+              .width(view::Live::Is(Some(ovl_close_icon_size)))
+              .height(view::Live::Is(Some(ovl_close_icon_size)))
+              .shapes(view::Live::By(fn() { ovl_close_shapes(ovl_close_icon_size, ovl_muted_ink(is_dark_in(ic))) }))
+            })
+          })
+        }
+        None => ()
+      }
+    })
+  })
+}
+
+pub fn liquid_progress_bar_node(
+  parent : view::View,
+  value : () -> Option[Double],
+  label~ : () -> String = fn() { "" },
+  show_value~ : Bool = false,
+  tint~ : Int64 = clear,
+  height~ : Double = 5.0,
+  loc~ : String = "",
+) -> view::View {
+  headless::progress(
+    parent,
+    value,
+    min=0.0,
+    max=1.0,
+    label=label,
+    loc=loc,
+    fn(v : view::View, prog : headless::Progress) -> Unit {
+      let fill_color = fn() -> Int64 { if tint != clear { tint } else { ovl_accent_ink(is_dark_in(v)) } }
+      let prog_way = motion::NodeWay::new(signals::untracked(fn() { prog.part() * 100.0 }))
+      v.reacts(at_start=false, fn() { if prog.indeterminate() { -1.0 } else { prog.part() * 100.0 } }, fn(pct : Double) -> Unit {
+        if pct >= 0.0 {
+          prog_way.go(v, pct, value_spring(0.05))
+        }
+      })
+      v.gap(view::Live::Is(ovl_progress_gap))
+      v.show(fn() { label() != "" || (show_value && !prog.indeterminate()) }, fn(hdr : view::View) -> Unit {
+        hdr.row(view::Live::Is(true)).lies_along(view::Live::Is(view::Lies::Between)).lines_up(view::Live::Is(Some(view::Along::Middle)))
+        hdr.box(fn(w : view::View) -> Unit {
+          let _ = w.words(view::Live::By(label), look=words_at(ovl_type_sub, weight=weight_medium)).ink(view::Live::By(fn() { colors_in(w).content }))
+        })
+        hdr.show(fn() { show_value && !prog.indeterminate() }, fn(val_box : view::View) -> Unit {
+          val_box.row(view::Live::Is(true)).width(view::Live::Is(Some(38.0))).lies_along(view::Live::Is(view::Lies::End)).lines_up(view::Live::Is(Some(view::Along::Middle)))
+          let _ = val_box.box(fn(w : view::View) -> Unit {
+            let _ = w
+            .words(
+              view::Live::By(fn() {
+                let pct = (prog.part() * 100.0).round().to_int()
+                "\{pct}%"
+              }),
+              look=words_at(ovl_type_meta),
+            )
+            .ink(view::Live::By(fn() { ovl_muted_ink(is_dark_in(w)) }))
+          })
+        })
+      })
+      let _ = v.box(fn(track : view::View) -> Unit {
+        track
+        .height(view::Live::Is(Some(height)))
+        .radius(view::Live::Is(height / 2.0))
+        .ground(view::Live::By(fn() { ovl_track_color(is_dark_in(track)) }))
+        .clips(view::Live::Is(true))
+        let _ = track.by_room(fn(inner : view::View, room : view::Room) -> Unit {
+          let w = fn() -> Double { room.width() }
+          let r = height / 2.0
+          inner.show(fn() { !prog.indeterminate() }, fn(bar : view::View) -> Unit {
+            let _ = bar
+            .over(view::Live::Is(true))
+            .width(view::Live::By(fn() { Some(w()) }))
+            .height(view::Live::Is(Some(height)))
+            .radius(view::Live::Is(r))
+            .ground(view::Live::By(fill_color))
+            .ground_drawn(view::Live::By(fn() {
+              let tw = w()
+              let shown = clamp(prog_way.shown(bar) / 100.0, 0.0, 1.0) * tw
+              view::GroundShape::{ dx: 0.0, dy: 0.0, dw: shown - tw, dh: 0.0, corners: None }
+            }))
+          })
+          inner.show(fn() { prog.indeterminate() }, fn(sweep : view::View) -> Unit {
+            let _ = sweep
+            .over(view::Live::Is(true))
+            .width(view::Live::By(fn() { Some(w()) }))
+            .height(view::Live::Is(Some(height)))
+            .radius(view::Live::Is(r))
+            .ground(view::Live::By(fill_color))
+            .ground_drawn(view::Live::By(fn() {
+              let tw = w()
+              let c = sweep.cycle(motion::progress_sweep_ms)
+              let sw = tw * ovl_progress_sweep_w
+              // Smooth C-infinity back-and-forth oscillation (zero velocity at both ends)
+              // so cycle wraparound (0.99 -> 0.00) never produces a 1-frame sizes_across cliff.
+              let dx = (0.5 - 0.5 * dmath::cos(6.283185307179586 * c)) * (tw - sw)
+              view::GroundShape::{ dx, dy: 0.0, dw: sw - tw, dh: 0.0, corners: None }
+            }))
+          })
+        })
+      })
+    },
+  )
+}
+
+pub fn liquid_progress_ring_node(
+  parent : view::View,
+  value : () -> Option[Double],
+  size~ : Double = 36.0,
+  stroke~ : Double = 3.5,
+  tint~ : Int64 = clear,
+  label~ : () -> String = fn() { "Progress" },
+  loc~ : String = "",
+) -> view::View {
+  headless::progress(
+    parent,
+    value,
+    min=0.0,
+    max=1.0,
+    label=label,
+    loc=loc,
+    fn(v : view::View, prog : headless::Progress) -> Unit {
+      let ring_color = fn() -> Int64 { if tint != clear { tint } else { ovl_accent_ink(is_dark_in(v)) } }
+      let ring_way = motion::NodeWay::new(signals::untracked(fn() { prog.part() * 100.0 }))
+      v.reacts(at_start=false, fn() { if prog.indeterminate() { -1.0 } else { prog.part() * 100.0 } }, fn(pct : Double) -> Unit {
+        if pct >= 0.0 {
+          ring_way.go(v, pct, value_spring(0.05))
+        }
+      })
+      let _ = v
+      .width(view::Live::Is(Some(size)))
+      .height(view::Live::Is(Some(size)))
+      .shrink(view::Live::Is(0.0))
+      .shapes(view::Live::By(fn() {
+        let trk = ovl_track_color(is_dark_in(v))
+        if prog.indeterminate() {
+          let phase = v.cycle(motion::progress_sweep_ms)
+          ovl_ring_shapes(size, stroke, phase, 0.28, ring_color(), trk)
+        } else {
+          ovl_ring_shapes(
+            size,
+            stroke,
+            0.0,
+            clamp(ring_way.shown(v) / 100.0, 0.0, 1.0),
+            ring_color(),
+            trk,
+          )
+        }
+      }))
+    },
+  )
+}
+
+pub fn liquid_nav_bar_node(
+  parent : view::View,
+  title : () -> String,
+  subtitle~ : () -> String = fn() { "" },
+  leading? : (view::View) -> Unit,
+  trailing? : (view::View) -> Unit,
+  height~ : Double = 46.0,
+  glass~ : Bool = false,
+  compact~ : () -> Bool = fn() { false },
+  loc~ : String = "",
+) -> view::View {
+  parent.box(loc=loc, fn(bar : view::View) -> Unit {
+    bar
+    .row(view::Live::Is(true))
+    .lines_up(view::Live::Is(Some(view::Along::Middle)))
+    .lies_along(view::Live::Is(view::Lies::Between))
+    .height(view::Live::Is(Some(height)))
+    .padding(view::Live::By(fn() {
+      let px = if compact() { 2.0 } else { ovl_nav_px }
+      (px, 0.0, px, 0.0)
+    }))
+    .gap(view::Live::By(fn() { if compact() { 6.0 } else { ovl_nav_gap } }))
+    .says(view::Live::By(fn() { Some(view::said(view::Role::Navigation, label=title())) }))
+    if glass {
+      bar.radius(view::Live::Is(height / 2.0))
+      lg_apply_glass_surface(bar, fn() { lg_capsule_glass(is_dark_in(bar)) })
+    }
+    match leading {
+      Some(draw_leading) => {
+        let _ = bar.box(fn(slot : view::View) -> Unit {
+          slot
+          .row(view::Live::Is(true))
+          .lines_up(view::Live::Is(Some(view::Along::Middle)))
+          .gap(view::Live::By(fn() { if compact() { 6.0 } else { 6.0 } }))
+          draw_leading(slot)
+        })
+      }
+      None => ()
+    }
+    bar.box(fn(mid : view::View) -> Unit {
+      mid.grow(view::Live::Is(1.0)).lines_up(view::Live::Is(Some(view::Along::Middle))).gap(view::Live::Is(ovl_text_gap))
+      mid.box(fn(w : view::View) -> Unit {
+        let _ = w
+        .words(view::Live::By(title), look=words_at(ovl_type_heading, weight=ovl_weight_semibold))
+        .ink(view::Live::By(fn() { colors_in(w).content }))
+      })
+      mid.show(fn() { subtitle() != "" }, fn(sub : view::View) -> Unit {
+        let _ = sub.words(view::Live::By(subtitle), look=words_at(ovl_type_meta)).ink(view::Live::By(fn() { ovl_muted_ink(is_dark_in(sub)) }))
+      })
+    })
+    match trailing {
+      Some(draw_trailing) => {
+        let _ = bar.box(fn(slot : view::View) -> Unit {
+          slot
+          .row(view::Live::Is(true))
+          .lines_up(view::Live::Is(Some(view::Along::Middle)))
+          .gap(view::Live::By(fn() { if compact() { 6.0 } else { 6.0 } }))
+          draw_trailing(slot)
+        })
+      }
+      None => ()
+    }
+  })
+}
+
+pub fn liquid_toolbar_node(
+  parent : view::View,
+  body : (view::View) -> Unit,
+  height~ : Double = 38.0,
+  pad_x~ : Double = ovl_toolbar_px,
+  pad? : Double,
+  gap~ : Double = ovl_toolbar_gap,
+  label~ : () -> String = fn() { "Toolbar" },
+  on_toolbar? : (headless::Toolbar) -> Unit,
+  loc~ : String = "",
+) -> view::View {
+  let eff_pad = match pad {
+    Some(p) => p
+    None => pad_x
+  }
+  let eff_pad_y = if eff_pad <= 6.0 { eff_pad } else { 3.0 }
+  parent.box(loc=loc, fn(bar : view::View) -> Unit {
+    let _ = headless::toolbar(
+      bar,
+      label,
+      in_node=true,
+      loc=loc,
+      fn(v : view::View, tb : headless::Toolbar) -> Unit {
+        v
+        .row(view::Live::Is(true))
+        .lines_up(view::Live::Is(Some(view::Along::Middle)))
+        .height(view::Live::Is(Some(height)))
+        .padding(view::Live::Is((eff_pad, eff_pad_y, eff_pad, eff_pad_y)))
+        .gap(view::Live::Is(gap))
+        .radius(view::Live::Is(height / 2.0))
+        .shadow(view::Live::By(fn() { glass_overlay_shadow_for(is_dark_in(v)) }))
+        .shadow_outside(view::Live::Is(true))
+        .glass(view::Live::By(fn() { Some(liquid_capsule_glass(dark=is_dark_in(v))) }))
+        .edge(view::Live::By(fn() { if v.glass_solid() { liquid_overlay_solid_edge_for(is_dark_in(v)) } else { (0.0, clear) } }))
+        .lends(surface_context_lent, SurfaceContext::Content)
+        match on_toolbar {
+          Some(cb) => cb(tb)
+          None => ()
+        }
+        body(v)
+      },
+    )
+  })
+}
+
+/// Variant of `liquid_toolbar_node` that hands the `headless::Toolbar` directly to `body`
+/// so callers can register roving-focus controls via `tb.item(...)` or `tb.join(...)`.
+pub fn liquid_toolbar_with_node(
+  parent : view::View,
+  body : (view::View, headless::Toolbar) -> Unit,
+  height~ : Double = 38.0,
+  pad_x~ : Double = ovl_toolbar_px,
+  pad? : Double,
+  gap~ : Double = ovl_toolbar_gap,
+  label~ : () -> String = fn() { "Toolbar" },
+  loc~ : String = "",
+) -> view::View {
+  let tb_ref : signals::Ref[Option[headless::Toolbar]] = ui::ref_new(None)
+  liquid_toolbar_node(
+    parent,
+    fn(v : view::View) -> Unit {
+      match tb_ref.v {
+        Some(tb) => body(v, tb)
+        None => ()
+      }
+    },
+    height=height,
+    pad_x=pad_x,
+    pad?=pad,
+    gap=gap,
+    label=label,
+    on_toolbar=fn(tb : headless::Toolbar) -> Unit { tb_ref.v = Some(tb) },
+    loc=loc,
+  )
+}
+
+pub fn liquid_toolbar_divider(
+  parent : view::View,
+  height~ : Double = 20.0,
+  loc~ : String = "",
+) -> view::View {
+  parent.box(loc=loc, fn(div : view::View) -> Unit {
+    let _ = div
+    .width(view::Live::Is(Some(ovl_hairline_h)))
+    .height(view::Live::Is(Some(height)))
+    .shrink(view::Live::Is(0.0))
+    .ground(view::Live::By(fn() { ovl_hairline(is_dark_in(div)) }))
+  })
+}
+
+pub fn liquid_panel_node(
+  parent : view::View,
+  body : (view::View) -> Unit,
+  radius? : Double,
+  pad? : Double,
+  gap~ : Double = 0.0,
+  floating~ : Bool = false,
+  label~ : () -> String = fn() { "Panel" },
+  loc~ : String = "",
+) -> view::View {
+  // (both floating and content panels use fixed `r_overlay = 28pt` — set from fixed 32pt control radius `16pt` +
+  // `12pt` control track == `28pt`, never dynamically altered by `pad=`)
+  let (px, py, ctrl_pad, extra_x) = match pad {
+    Some(p) => (p, p, p, 0.0)
+    None =>
+    if floating {
+      (ovl_popover_pad, ovl_popover_pad, ovl_popover_pad, 0.0)
+    } else {
+      (card_content_pad_x, card_content_pad_y, card_control_pad, card_content_inset)
+    }
+  }
+  let radius = match radius {
+    Some(r) => r
+    None => ovl_panel_floating_radius
+  }
+  parent.box(loc=loc, fn(panel : view::View) -> Unit {
+    panel
+    .padding(view::Live::Is((px, py, px, py)))
+    .gap(view::Live::Is(gap))
+    .radius(view::Live::Is(radius))
+    .lends(surface_context_lent, SurfaceContext::Content)
+    .lends(card_content_inset_lent, (panel.id(), extra_x))
+    .says(view::Live::By(fn() { Some(view::said(view::Role::Group, label=label())) }))
+    lend_enclosed(panel, fn() { radius }, ctrl_pad)
+    if floating {
+      lg_apply_glass_surface(panel, fn() { lg_panel_glass(is_dark_in(panel)) }, shadow_by=fn() { glass_overlay_shadow_for(is_dark_in(panel)) })
+    } else {
+      let _ = panel
+      .ground(view::Live::By(fn() { surface_in(panel).card }))
+      .edge(view::Live::By(fn() { (hairline_w, surface_in(panel).separator) }))
+    }
+    body(panel)
+  })
+}
+
+pub struct LiquidListRow {
+  pub title : String
+  pub subtitle : String
+  pub value : String
+  pub icon : Option[(view::View, () -> Int64) -> Unit]
+  pub chevron : Bool
+  pub on_press : Option[() -> Unit]
+  pub active : Bool
+  pub destructive : Bool
+  pub disabled : Bool
+}
+
+pub fn LiquidListRow::new(
+  title~ : String,
+  subtitle~ : String = "",
+  value~ : String = "",
+  icon? : (view::View, () -> Int64) -> Unit,
+  chevron~ : Bool = false,
+  on_press? : () -> Unit,
+  active~ : Bool = false,
+  destructive~ : Bool = false,
+  disabled~ : Bool = false,
+) -> LiquidListRow {
+  LiquidListRow::{ title, subtitle, value, icon, chevron, on_press, active, destructive, disabled }
+}
+
+struct LiquidListItem {
+  key : String
+  has_press : Bool
+  has_icon : Bool
+  row : LiquidListRow
+}
+
+pub impl Eq for LiquidListItem {
+  fn equal(self : LiquidListItem, other : LiquidListItem) -> Bool {
+    self.key == other.key &&
+    self.has_press == other.has_press &&
+    self.has_icon == other.has_icon &&
+    self.row.title == other.row.title &&
+    self.row.subtitle == other.row.subtitle &&
+    self.row.value == other.row.value &&
+    self.row.chevron == other.row.chevron &&
+    self.row.active == other.row.active &&
+    self.row.destructive == other.row.destructive &&
+    self.row.disabled == other.row.disabled
+  }
+}
+
+fn ovl_list_items(rows : Array[LiquidListRow]) -> Array[LiquidListItem] {
+  let seen : Map[String, Int] = Map::new()
+  let out : Array[LiquidListItem] = []
+  let mut idx = 0
+  while idx < rows.length() {
+    let row = rows[idx]
+    let n = match seen.get(row.title) {
+      Some(c) => c
+      None => 0
+    }
+    seen.set(row.title, n + 1)
+    let has_press = match row.on_press { Some(_) => true; None => false }
+    let has_icon = match row.icon { Some(_) => true; None => false }
+    let press_tag = if has_press { "p" } else { "s" }
+    let key = if n == 0 { "\{press_tag}:\{row.title}" } else { "\{press_tag}:\{row.title}#\{n}" }
+    out.push(LiquidListItem::{ key, has_press, has_icon, row })
+    idx += 1
+  }
+  out
+}
+
+/// Top margin that puts a row's 13pt trailing value on its 14pt title's baseline: the difference of the two line
+/// boxes' baselines as the host sets them (`ui::line_baseline`), else the line-box centring `ovl_first_line_sub_pt`.
+fn ovl_value_baseline_pt() -> Double {
+  let d = ui::line_baseline(ovl_list_first_line_h, size=ovl_type_body) - ui::line_baseline(ovl_type_sub * 1.4, size=ovl_type_sub)
+  if d >= 0.0 && d <= ovl_list_first_line_h - ovl_type_sub * 1.4 { d } else { ovl_first_line_sub_pt }
+}
+
+fn ovl_list_row_inner(r : view::View, item_sig : signals::Signal[LiquidListItem], loc~ : String = "") -> Unit {
+  let row = fn() -> LiquidListRow { item_sig.get().row }
+  let title_ink = fn() -> Int64 {
+    let cur = row()
+    if cur.destructive { ovl_destructive(is_dark_in(r)) } else { colors_in(r).content }
+  }
+  r.show(fn() { item_sig.get().has_icon }, fn(ic : view::View) -> Unit {
+    ic
+    .width(view::Live::Is(Some(ovl_toast_icon_size)))
+    .height(view::Live::Is(Some(ovl_toast_icon_size)))
+    .margin(view::Live::Is((0.0, ovl_first_line_icon_pt, 0.0, 0.0)))
+    .shrink(view::Live::Is(0.0))
+    .lines_up(view::Live::Is(Some(view::Along::Middle)))
+    .lies_along(view::Live::Is(view::Lies::Middle))
+    match item_sig.untracked().row.icon {
+      Some(draw_icon) => draw_icon(ic, title_ink)
+      None => ()
+    }
+  })
+  r.box(loc=loc, fn(col : view::View) -> Unit {
+    col.grow(view::Live::Is(1.0)).basis(view::Live::Is(Some(0.0))).min_width(view::Live::Is(Some(0.0))).gap(view::Live::Is(ovl_text_gap))
+    col.box(fn(w : view::View) -> Unit {
+      let _ = w.words(view::Live::By(fn() { row().title }), look=words_at(ovl_type_body, wrap=true)).ink(view::Live::By(title_ink))
+    })
+    col.show(fn() { row().subtitle != "" }, fn(sub : view::View) -> Unit {
+      let _ = sub.words(view::Live::By(fn() { row().subtitle }), look=words_at(ovl_type_sub, wrap=true)).ink(view::Live::By(fn() { ovl_muted_ink(is_dark_in(sub)) }))
+    })
+  })
+  r.show(fn() { row().value != "" }, fn(v : view::View) -> Unit {
+    // (on the title's baseline: the two sizes' baselines as the host sets them, the line-box centring where it says none)
+    let _ = v
+    .margin(view::Live::By(fn() { (0.0, ovl_value_baseline_pt(), 0.0, 0.0) }))
+    .words(view::Live::By(fn() { row().value }), look=words_at(ovl_type_sub))
+    .ink(view::Live::By(fn() { ovl_muted_ink(is_dark_in(v)) }))
+  })
+  r.show(fn() { row().chevron }, fn(ch : view::View) -> Unit {
+    let _ = ch
+    .width(view::Live::Is(Some(ovl_list_chevron)))
+    .height(view::Live::Is(Some(ovl_list_chevron)))
+    .margin(view::Live::Is((0.0, ovl_first_line_chevron_pt, 0.0, 0.0)))
+    .shrink(view::Live::Is(0.0))
+    .shapes(view::Live::By(fn() { ovl_chevron_right_shapes(ovl_list_chevron, ovl_muted_ink(is_dark_in(ch))) }))
+  })
+}
+
+pub fn liquid_list_node(
+  parent : view::View,
+  rows : () -> Array[LiquidListRow],
+  header~ : () -> String = fn() { "" },
+  footer~ : () -> String = fn() { "" },
+  dividers? : Bool,
+  flat? : Bool,
+  glass~ : Bool = false,
+  radius? : Double,
+  loc~ : String = "",
+) -> view::View {
+  let enclosed = enclosed_radius_by(parent)
+  // Inside a drawer / sheet / dialog / popover / panel / card the enclosing surface is the card: the list goes
+  // borderless by default, never a card inside a card. On a page's own canvas it stays a grouped card.
+  let is_flat = match flat {
+    Some(v) => v
+    None => !glass && enclosed is Some(_)
+  }
+  let bare = is_flat && !glass
+  let show_dividers = match dividers {
+    Some(v) => v
+    None => !is_flat
+  }
+  // A grouped card on a page shares the exact same fixed 28pt card corner as `SurfaceCard` / `SurfaceSection` /
+  // `Panel` (`16 + 12 == 28`), with `8pt` card padding and `20pt` capsule rows (`8 + 20 == 28` exact concentric on
+  // all 4 corners even when first/last rows are hovered/active, `8 + 12 == 20pt` horizontal text alignment, and
+  // `8 + 10.2 == 18.2pt` top/bottom vertical alignment matching `SurfaceSection` / `SurfaceCard`). A single-row 40pt
+  // group (e.g. `Sign Out`) stays a 40pt/20r capsule (`pad 0`, `row_px 20`). Nested `flat=false` lists in a surface
+  // stay concentric with the corner it leaves (`max(R - pad, 12) <= 20`), with edge-to-edge rows.
+  let row_cap = ovl_list_row_min_h / 2.0
+  let card_r = fn() -> Double {
+    match enclosed {
+      Some(ir) => dmin(ovl_list_radius, dmax(ir(), r_block))
+      None => if rows().length() <= 1 { row_cap } else { r_overlay }
+    }
+  }
+  let base_bleed = if bare { card_content_inset_in(parent) } else { 0.0 }
+  // When a borderless list is a direct child of a dual-track card (R=28pt, 20pt content track, 12pt control track),
+  // keep its 40pt capsule rows (`row_radius = 20pt`, R1) and place them at exact concentric inset `max(8, R - 20)`
+  // (`8pt` in an R=28 card: `8 + 20 == 28` exact concentric!), keeping `row_px = 12pt` (`8 + 12 == 20pt` flush with
+  // card title). Inside a uniform-pad card whose inner corner exceeds `row_cap` (e.g. `SurfaceCard(pad=0.0)` with
+  // fixed `R=28pt`), add `ir - row_cap` (`8pt`) inner padding on the list box so every capsule row still sits at
+  // exact concentric `8pt` inset (`8 + 20 == 28`) and text stays at `8 + 12 == 20pt`.
+  let (card_bleed, base_row_px, list_outer_inset) = if base_bleed > 0.0 {
+    match card_edge_meta_in(parent) {
+      Some(m) => {
+        let desired_outer = if m.radius < row_cap { dmax(m.radius, 8.0) } else { dmax(8.0, m.radius - row_cap) }
+        let bleed = dmax(0.0, dmin(m.px - 8.0, m.px - desired_outer))
+        let actual_outer = m.px - bleed
+        let px = dmax(8.0, dmin(ovl_list_row_px, bleed))
+        (bleed, px, actual_outer)
+      }
+      None => {
+        let px = dmax(8.0, dmin(ovl_list_row_px, base_bleed))
+        (base_bleed, px, 0.0)
+      }
+    }
+  } else {
+    (0.0, ovl_list_row_px, 0.0)
+  }
+  let list_card_pad = fn() -> Double {
+    if bare {
+      if base_bleed == 0.0 {
+        match enclosed {
+          Some(ir) => dmax(0.0, ir() - row_cap)
+          None => 0.0
+        }
+      } else {
+        0.0
+      }
+    } else {
+      dmax(ovl_list_pad, card_r() - row_cap)
+    }
+  }
+  let row_px_by = fn() -> Double {
+    if !bare && enclosed is None {
+      dmax(ovl_list_row_px, card_content_pad_x - list_card_pad())
+    } else {
+      base_row_px
+    }
+  }
+  let use_capsule_rows = fn() -> Bool { bare || card_r() > row_cap + 0.5 }
+  // (edge-to-edge rows in a card: square, the first's top and the last's foot the card's, given them by the card as
+  // what it joins: View::joined below)
+  let row_corners = fn() -> Option[(Double, Double, Double, Double)] {
+    match radius {
+      Some(r) => Some((r, r, r, r))
+      None => if use_capsule_rows() { Some((row_cap, row_cap, row_cap, row_cap)) } else { None }
+    }
+  }
+  // (where the line before a row starts and ends: from where its words start, past its icon where it has one, to its
+  // trailing edge in capsule lists, or to the card's edge in edge-to-edge ones)
+  let line_before = fn(has_icon : Bool) -> (Double, Double) {
+    let rpx = row_px_by()
+    let lead = if has_icon { rpx + ovl_toast_icon_size + ovl_list_row_gap } else { rpx }
+    if use_capsule_rows() { (lead, rpx) } else { (lead, 0.0) }
+  }
+  // (the room a line takes between two rows: its own, and a capsule list's room above and below it)
+  let line_room = fn() -> Double { if use_capsule_rows() { ovl_hairline_h + 2.0 * ovl_list_sep_py } else { ovl_hairline_h } }
+  let meta_px_by = fn() -> Double {
+    if bare {
+      list_card_pad() + base_row_px
+    } else if enclosed is None {
+      card_content_pad_x
+    } else {
+      ovl_list_meta_px
+    }
+  }
+  let list_wrap = parent.box(loc=loc, fn(wrap : view::View) -> Unit {
+    if card_bleed > 0.0 {
+      wrap.margin(view::Live::Is((-card_bleed, 0.0, -card_bleed, 0.0))) |> ignore
+    }
+    wrap.show(fn() { header() != "" }, fn(h : view::View) -> Unit {
+      h.padding(view::Live::By(fn() {
+        let mp = meta_px_by()
+        (mp, 0.0, mp, ovl_list_meta_py)
+      }))
+      let _ = h.box(fn(w : view::View) -> Unit {
+        let _ = w
+        .words(view::Live::By(header), look=words_at(ovl_type_meta, weight=ovl_weight_semibold))
+        .ink(view::Live::By(fn() { ovl_muted_ink(is_dark_in(w)) }))
+      })
+    })
+    wrap.box(fn(card : view::View) -> Unit {
+      card.padding(view::Live::By(fn() {
+        let p = list_card_pad()
+        (p, p, p, p)
+      }))
+      |> ignore
+      if !bare {
+        card.radius(view::Live::By(card_r)) |> ignore
+      }
+      card
+      .lends(surface_context_lent, SurfaceContext::Content)
+      .says(view::Live::By(fn() {
+        let h = header()
+        Some(view::said(view::Role::Group, label=if h != "" { h } else { "List" }))
+      }))
+      if glass {
+        lg_apply_glass_surface(card, fn() { lg_panel_glass(is_dark_in(card)) }, shadow_by=fn() { glass_overlay_shadow_for(is_dark_in(card)) })
+      } else if bare {
+        ()
+      } else {
+        let _ = card
+        .ground(view::Live::By(fn() { surface_in(card).card }))
+        .edge(view::Live::By(fn() { (hairline_w, surface_in(card).separator) }))
+      }
+      if !show_dividers {
+        card.gap(view::Live::Is(if bare { ovl_list_gap_flat } else { ovl_list_gap_nodiv })) |> ignore
+      } else {
+        // (a hairline between each two rows, drawn by the card in the room between them: View::between)
+        card.gap(view::Live::By(line_room)) |> ignore
+        card.between(view::Live::By(fn() { Some(view::between_line(ovl_hairline(is_dark_in(card)), width=ovl_hairline_h, inset=line_before(false))) })) |> ignore
+      }
+      // (edge-to-edge rows: the card gives its first and last their outer corners)
+      card.joined(view::Live::By(fn() { if radius is None && !use_capsule_rows() { Some(view::joined_corners(card_r())) } else { None } })) |> ignore
+      card.each(fn() { ovl_list_items(rows()) }, fn(it : LiquidListItem) -> String { it.key }, fn(slot : view::View, item_sig : signals::Signal[LiquidListItem]) -> Unit {
+        let init_press = item_sig.untracked().has_press
+        if init_press {
+          let _ = headless::button(
+            slot,
+            fn() { item_sig.get().row.title },
+            fn(_e) -> Unit {
+              let cur = item_sig.untracked().row
+              if !cur.disabled {
+                match cur.on_press {
+                  Some(press) => press()
+                  None => ()
+                }
+              }
+            },
+            disabled=fn() { item_sig.get().row.disabled },
+            // (the row is what the card lays out, joins and draws its lines between: the slot itself)
+            in_node=true,
+            loc=loc,
+            fn(r : view::View, btn : headless::Button) -> Unit {
+              r
+              .row(view::Live::Is(true))
+              .lines_up(view::Live::Is(Some(view::Along::Start)))
+              .min_height(view::Live::Is(Some(ovl_list_row_min_h)))
+              .padding(view::Live::By(fn() {
+                let rpx = row_px_by()
+                (rpx, ovl_list_row_py, rpx, ovl_list_row_py)
+              }))
+              .gap(view::Live::Is(ovl_list_row_gap))
+              .corners(view::Live::By(row_corners))
+              .line_before_inset(view::Live::By(fn() { Some(line_before(item_sig.get().has_icon)) }))
+              .alpha(view::Live::By(fn() { if btn.disabled() { ovl_disabled_alpha } else { 1.0 } }))
+              ovl_attach_row_ground(
+                r,
+                fn() { btn.hovered() },
+                fn() { btn.pressed() },
+                selected=fn() { item_sig.get().row.active },
+                disabled=fn() { btn.disabled() },
+              )
+              lg_focus_ring(r, fn() { btn.focus_shown() })
+              ovl_list_row_inner(r, item_sig)
+            },
+          )
+        } else {
+          // (the row is the slot itself: what the card lays out, joins and draws its lines between)
+          slot
+          .row(view::Live::Is(true))
+          .lines_up(view::Live::Is(Some(view::Along::Start)))
+          .min_height(view::Live::Is(Some(ovl_list_row_min_h)))
+          .padding(view::Live::By(fn() {
+            let rpx = row_px_by()
+            (rpx, ovl_list_row_py, rpx, ovl_list_row_py)
+          }))
+          .gap(view::Live::Is(ovl_list_row_gap))
+          .corners(view::Live::By(row_corners))
+          .line_before_inset(view::Live::By(fn() { Some(line_before(item_sig.get().has_icon)) }))
+          .ground(view::Live::By(fn() { if item_sig.get().row.active { ovl_row_selected(is_dark_in(slot)) } else { clear } }))
+          .alpha(view::Live::By(fn() { if item_sig.get().row.disabled { ovl_disabled_alpha } else { 1.0 } }))
+          ovl_list_row_inner(slot, item_sig)
+        }
+      })
+    })
+    wrap.show(fn() { footer() != "" }, fn(f : view::View) -> Unit {
+      f.padding(view::Live::By(fn() {
+        let mp = meta_px_by()
+        (mp, ovl_list_meta_py, mp, 0.0)
+      }))
+      let _ = f.box(fn(w : view::View) -> Unit {
+        let _ = w.words(view::Live::By(footer), look=words_at(ovl_type_meta, wrap=true)).ink(view::Live::By(fn() { ovl_muted_ink(is_dark_in(w)) }))
+      })
+    })
+  })
+  if list_outer_inset > 0.0 {
+    let has_hdr = signals::untracked(header) != ""
+    let has_ftr = signals::untracked(footer) != ""
+    if !has_hdr || !has_ftr {
+      note_card_edge_track(parent, list_wrap, list_outer_inset, top=!has_hdr, bottom=!has_ftr)
+    }
+  }
+  list_wrap
+}
+
+pub fn liquid_disclosure_node(
+  parent : view::View,
+  title : () -> String,
+  open : () -> Bool,
+  on_toggle : (Bool) -> Unit,
+  content : (view::View) -> Unit,
+  subtitle~ : () -> String = fn() { "" },
+  disabled~ : () -> Bool = fn() { false },
+  glass~ : Bool = false,
+  loc~ : String = "",
+) -> view::View {
+  let chev_turn = motion::NodeWay::new(if signals::untracked(open) { ovl_turn_quarter } else { 0.0 })
+  let body_way = motion::NodeWay::new(if signals::untracked(open) { 1.0 } else { 0.0 })
+  parent.box(loc=loc, fn(card : view::View) -> Unit {
+    card
+    .padding(view::Live::Is((ovl_disc_pad, ovl_disc_pad, ovl_disc_pad, ovl_disc_pad)))
+    .radius(view::Live::Is(ovl_disc_radius))
+    .lends(surface_context_lent, SurfaceContext::Content)
+    if glass {
+      lg_apply_glass_surface(card, fn() { lg_panel_glass(is_dark_in(card)) }, shadow_by=fn() { glass_overlay_shadow_for(is_dark_in(card)) })
+    } else {
+      let _ = card
+      .ground(view::Live::By(fn() { surface_in(card).card }))
+      .edge(view::Live::By(fn() { (hairline_w, surface_in(card).separator) }))
+    }
+    card.reacts(open, at_start=false, fn(is_open : Bool) -> Unit {
+      chev_turn.go(card, if is_open { ovl_turn_quarter } else { 0.0 }, motion::snappy_damped)
+      body_way.go(card, if is_open { 1.0 } else { 0.0 }, motion::snappy_damped)
+    })
+    headless::disclosure(
+      card,
+      title,
+      open,
+      fn(_e) -> Unit { on_toggle(!signals::untracked(open)) },
+      disabled=disabled,
+      loc=loc,
+      fn(hdr : view::View, d : headless::Disclosure) -> Unit {
+        hdr
+        .row(view::Live::Is(true))
+        .lines_up(view::Live::Is(Some(view::Along::Start)))
+        .lies_along(view::Live::Is(view::Lies::Between))
+        .padding(view::Live::Is((ovl_disc_hdr_px, ovl_disc_hdr_py, ovl_disc_hdr_px, ovl_disc_hdr_py)))
+        .gap(view::Live::Is(ovl_list_row_gap))
+        // (a capsule: half its one-line height, kept as a subtitle grows it)
+        .radius(view::Live::Is(dmin((ovl_disc_hdr_py * 2.0 + ovl_list_first_line_h) / 2.0, 16.0)))
+        .alpha(view::Live::By(fn() { if d.disabled() { ovl_disabled_alpha } else { 1.0 } }))
+        ovl_attach_row_ground(
+          hdr,
+          fn() { d.hovered() },
+          fn() { d.pressed() },
+          disabled=fn() { d.disabled() },
+        )
+        lg_focus_ring(hdr, fn() { d.focus_shown() })
+        hdr.box(fn(col : view::View) -> Unit {
+          col.grow(view::Live::Is(1.0)).gap(view::Live::Is(ovl_text_gap))
+          col.box(fn(w : view::View) -> Unit {
+            let _ = w
+            .words(view::Live::By(title), look=words_at(ovl_type_body, weight=weight_medium, wrap=true))
+            .ink(view::Live::By(fn() { colors_in(w).content }))
+          })
+          col.show(fn() { subtitle() != "" }, fn(sub : view::View) -> Unit {
+            let _ = sub.words(view::Live::By(subtitle), look=words_at(ovl_type_sub, wrap=true)).ink(view::Live::By(fn() { ovl_muted_ink(is_dark_in(sub)) }))
+          })
+        })
+        let _ = hdr.box(fn(ch : view::View) -> Unit {
+          let _ = ch
+          .width(view::Live::Is(Some(ovl_disc_chevron)))
+          .height(view::Live::Is(Some(ovl_disc_chevron)))
+          .margin(view::Live::Is((0.0, ovl_first_line_chevron_pt, 0.0, 0.0)))
+          .shrink(view::Live::Is(0.0))
+          .turn(view::Live::By(fn() { chev_turn.shown(ch) }))
+          .shapes(view::Live::By(fn() { ovl_chevron_right_shapes(ovl_disc_chevron, ovl_muted_ink(is_dark_in(ch))) }))
+        })
+      },
+    )
+    card.show(open, fn(body : view::View) -> Unit {
+      body
+      .alpha(view::Live::By(fn() { clamp(body_way.shown(body), 0.0, 1.0) }))
+      .offset(view::Live::By(fn() { (0.0, lerp(-6.0, 0.0, clamp(body_way.shown(body), 0.0, 1.0))) }))
+      body.box(fn(sep : view::View) -> Unit {
+        sep.padding(view::Live::Is((ovl_list_sep_inset, ovl_list_sep_py, ovl_list_sep_inset, ovl_list_sep_py)))
+        let _ = sep.box(fn(line : view::View) -> Unit {
+          let _ = line.height(view::Live::Is(Some(ovl_hairline_h))).ground(view::Live::By(fn() { ovl_hairline(is_dark_in(line)) }))
+        })
+      })
+      let _ = body.box(fn(inner : view::View) -> Unit {
+        inner.padding(view::Live::Is((ovl_disc_body_px, ovl_disc_body_py, ovl_disc_body_px, ovl_disc_body_py)))
+        lend_enclosed(inner, fn() { ovl_disc_radius }, ovl_disc_pad + ovl_disc_body_px)
+        content(inner)
+      })
+    })
+  })
+}

@@ -1,0 +1,701 @@
+// Unit tests for Wave 13-C overlay glass recipes, composable overlay shells,
+// iOS 26/27 compact dialog geometry, headless/narrow-clamped drawer, swipe-to-dismiss toast,
+// tooltip bubble shortcut badge, and progressive scroll-edge backdrop.
+
+import "headless"
+import "paint"
+import "signals"
+import "ui"
+import "view"
+
+fn ovl_host_case(
+  make : (view::View, view::View) -> Unit,
+  dark~ : Bool = false,
+  w~ : Double = 800.0,
+  h~ : Double = 600.0,
+) -> ui::Tester {
+  set_dark(Some(dark))
+  ui::Tester::tree(
+    fn(root : view::View) -> Unit {
+      let _ = root.box(fn(stage : view::View) -> Unit {
+        stage
+        .grow(view::Live::Is(1.0))
+        .ground(view::Live::By(fn() { if is_dark() { 0x202024FFL } else { 0x8899AAFFL } }))
+        let page_ref : signals::Ref[Option[view::View]] = ui::ref_new(None)
+        stage.box(fn(page : view::View) -> Unit {
+          page
+          .grow(view::Live::Is(1.0))
+          .padding(view::Live::Is((32.0, 32.0, 32.0, 32.0)))
+          .gap(view::Live::Is(16.0))
+          .lines_up(view::Live::Is(Some(view::Along::Start)))
+          page_ref.v = Some(page)
+        })
+        let _ = stage.box(fn(host : view::View) -> Unit {
+          host.over(view::Live::Is(true)).points(view::Live::Is(false))
+          match page_ref.v {
+            Some(page) => make(page, host)
+            None => ()
+          }
+        })
+      })
+    },
+    w=w,
+    h=h,
+    theme=ui_theme,
+    platform=0,
+    dark=dark,
+  )
+}
+
+fn count_frosted_glass(t : ui::Tester) -> Int {
+  let mut n = 0
+  for g in t.drawn_glass() {
+    if g.4 != 6 {
+      n = n + 1
+    }
+  }
+  n
+}
+
+test "exported_liquid_glass_recipes_match_symmetric_density_solid_override_and_scroll_edge_spec" {
+  let modes = [false, true]
+  for dark in modes {
+    set_dark(Some(dark))
+    let custom_solid = 0x112233FFL
+    let pg = liquid_panel_glass(solid=custom_solid)
+    let dg = liquid_dialog_glass(solid=custom_solid)
+    let sg = liquid_sheet_glass(solid=custom_solid)
+    let drg = liquid_drawer_glass(solid=custom_solid)
+    let tg = liquid_toast_glass(solid=custom_solid)
+    let cg = liquid_capsule_glass(solid=custom_solid)
+    let expected_50 = if dark { 0x20202080L } else { 0xFDFCFD80L }
+    let expected_80 = if dark { 0x202020CCL } else { 0xFDFCFDCCL }
+    debug_assert(pg.tint == expected_50, "panel glass tint must be symmetric 50% 0x80")
+    debug_assert(pg.solid == custom_solid, "panel glass solid override")
+    debug_assert((pg.blur - 14.0).abs() < 0.01 && pg.chroma.abs() < 0.001, "panel glass blur=14.0 chroma=0.0")
+    debug_assert((pg.bezel - 20.0).abs() < 0.01 && (pg.refraction - 16.0).abs() < 0.01, "panel glass bevel/refraction")
+    debug_assert(dg.tint == expected_50, "dialog glass tint must be symmetric 50%")
+    debug_assert((dg.blur - 14.0).abs() < 0.01 && (dg.rim - 0.65).abs() < 0.01, "dialog glass blur/rim")
+    debug_assert((dg.bezel - 22.0).abs() < 0.01 && (dg.refraction - 18.0).abs() < 0.01, "dialog glass bevel/refraction")
+    debug_assert(dg.solid == custom_solid, "dialog glass solid override")
+    debug_assert(sg.tint == expected_80 && (sg.blur - 14.0).abs() < 0.01 && (sg.refraction - 20.0).abs() < 0.01, "sheet glass 80% tint, blur and refraction")
+    debug_assert(drg.tint == expected_80 && (drg.blur - 14.0).abs() < 0.01 && (drg.refraction - 22.0).abs() < 0.01, "drawer glass 80% tint, blur and refraction")
+    debug_assert(tg.tint == expected_50 && (tg.blur - 12.0).abs() < 0.01, "toast glass 50% tint and blur")
+    debug_assert((tg.bezel - 14.0).abs() < 0.01 && (tg.refraction - 14.0).abs() < 0.01, "toast glass bevel/refraction")
+    debug_assert(cg.solid == custom_solid, "capsule glass solid override")
+    let seg_default = liquid_scroll_edge_glass()
+    let expected_bg = if dark { 0x121212FFL } else { 0xFFFFFFFFL }
+    debug_assert(seg_default.progressive, "scroll edge glass must set progressive=true")
+    debug_assert((seg_default.blur - 8.5).abs() < 0.01, "scroll edge blur must be 8.5")
+    debug_assert((seg_default.saturation - 1.25).abs() < 0.01, "scroll edge saturation must be 1.25")
+    debug_assert(seg_default.solid == expected_bg, "scroll edge default solid")
+    debug_assert(seg_default.tint == alpha(expected_bg, 0.50), "scroll edge 50% veil tint")
+    let seg_custom = liquid_scroll_edge_glass(bg=0x223344FFL)
+    debug_assert(seg_custom.solid == 0x223344FFL && seg_custom.tint == alpha(0x223344FFL, 0.50), "scroll edge custom bg")
+    let (ew, ec) = liquid_overlay_solid_edge()
+    let expected_edge = if dark { 0xFFFFFF24L } else { 0x00000018L }
+    debug_assert((ew - hairline_w).abs() < 0.01 && ec == expected_edge, "overlay solid edge 0.5pt hairline")
+    let (sb, sy, sc) = glass_overlay_shadow()
+    let expected_sb = if dark { 16.0 } else { 14.0 }
+    let expected_sc = if dark { 0x00000048L } else { 0x00000018L }
+    debug_assert((sb - expected_sb).abs() < 0.01 && (sy - 6.0).abs() < 0.01 && sc == expected_sc, "glass_overlay_shadow values")
+  }
+}
+
+test "liquid_scroll_edge_node_progressive_zero_hidden_and_click_shield" {
+  ui::set_glass_solid(None)
+  let bar_h = signals::signal(64.0)
+  let under_taps = ui::ref_new(0)
+  let t = ovl_host_case(
+    fn(page : view::View, _host : view::View) -> Unit {
+      let _ = page.box(fn(stage : view::View) -> Unit {
+        stage.width(view::Live::Is(Some(356.0))).height(view::Live::Is(Some(320.0)))
+        liquid_button_node(stage, fn() { "Behind Top" }, fn() -> Unit { under_taps.v = under_taps.v + 1 })
+        liquid_scroll_edge_node(
+          stage,
+          fn(_v : view::View) { bar_h.get() },
+          fn(_v : view::View) { bar_h.get() },
+          side=ScrollEdgeSide::Top,
+          shield=true,
+        )
+        let _ = liquid_scroll_edge_node(
+          stage,
+          fn(_v : view::View) { bar_h.get() },
+          fn(_v : view::View) { bar_h.get() },
+          side=ScrollEdgeSide::Bottom,
+          shield=false,
+        )
+      })
+    },
+    w=420.0,
+    h=500.0,
+  )
+  t.run_shown(springs_out)
+  debug_assert(count_frosted_glass(t) == 2, "expected 2 frosted progressive scroll-edge bands")
+  let btn = require_drawn(t, "Behind Top", view::Role::Button)
+  t.tap(btn.x + btn.w * 0.5, btn.y + btn.h * 0.5)
+  t.run_shown(a_frame)
+  debug_assert(under_taps.v == 0, "shielded Top scroll edge must block click-through")
+  bar_h.set(0.0)
+  t.run_shown(a_frame)
+  debug_assert(count_frosted_glass(t) == 0, "collapsing base_h to 0 must emit 0 hidden scroll-edge glass")
+  assert_no_nested_glass(t, label="liquid_scroll_edge_node")
+  t.dispose()
+}
+
+test "liquid_overlay_shells_and_tooltip_bubble_single_layer_glass_and_solid_fallback" {
+  let modes = [false, true]
+  for dark in modes {
+    ui::set_glass_solid(None)
+    let t = ovl_host_case(
+      fn(page : view::View, _host : view::View) -> Unit {
+        let _ = page.box(fn(col : view::View) -> Unit {
+          col.width(view::Live::Is(Some(420.0))).gap(view::Live::Is(16.0))
+          liquid_dialog_shell_node(col, radius=24.0, fn(d : view::View) -> Unit {
+            d.padding(view::Live::Is((20.0, 20.0, 20.0, 20.0))).gap(view::Live::Is(8.0))
+            d.box(fn(w : view::View) -> Unit {
+              let _ = w
+              .words(view::Live::Is("Custom Dialog Shell"), look=words_at(ovl_type_title, weight=ovl_weight_semibold))
+              .ink(view::Live::By(fn() { colors().content }))
+            })
+            let _ = d.box(fn(w : view::View) -> Unit {
+              let _ = w
+              .words(view::Live::Is("Composable dense glass surface for panels and switchers."), look=words_at(ovl_type_body, wrap=true))
+              .ink(view::Live::By(fn() { ovl_muted_ink(is_dark_in(w)) }))
+            })
+          })
+          liquid_toast_shell_node(col, fn(tb : view::View) -> Unit {
+            tb.row(view::Live::Is(true)).padding(view::Live::Is((16.0, 10.0, 16.0, 10.0))).lines_up(view::Live::Is(Some(view::Along::Middle)))
+            let _ = tb.box(fn(w : view::View) -> Unit {
+              let _ = w.words(view::Live::Is("Toast shell message"), look=words_at(ovl_type_body)).ink(view::Live::By(fn() { colors().content }))
+            })
+          })
+          liquid_tooltip_bubble_node(col, fn() { "Quick Open" }, shortcut=fn() { "⌘K" })
+          let _ = liquid_toolbar_node(col, pad=16.0, gap=12.0, fn(bar : view::View) -> Unit {
+            let _ = bar.box(fn(w : view::View) -> Unit {
+              let _ = w.words(view::Live::Is("Custom Toolbar"), look=words_at(ovl_type_sub)).ink(view::Live::By(fn() { colors().content }))
+            })
+          })
+        })
+      },
+      dark=dark,
+      w=700.0,
+      h=600.0,
+    )
+    t.set_a11y(true)
+    t.run_shown(springs_out)
+    debug_assert(count_liquid_glass(t) == 4, "expected 4 single-layer liquid glass shells")
+    assert_no_nested_glass(t, label="overlay shells")
+    assert_clean_tester(t, "overlay shells")
+    t.dispose()
+
+    ui::set_glass_solid(Some(true))
+    let ts = ovl_host_case(
+      fn(page : view::View, _host : view::View) -> Unit {
+        let _ = page.box(fn(col : view::View) -> Unit {
+          col.width(view::Live::Is(Some(420.0))).gap(view::Live::Is(16.0))
+          liquid_dialog_shell_node(col, fn(d : view::View) -> Unit {
+            d.padding(view::Live::Is((16.0, 16.0, 16.0, 16.0)))
+            let _ = d.box(fn(w : view::View) -> Unit {
+              let _ = w.words(view::Live::Is("Solid Shell"), look=words_at(ovl_type_body)).ink(view::Live::By(fn() { colors().content }))
+            })
+          })
+          liquid_toast_shell_node(col, fn(tb : view::View) -> Unit {
+            tb.padding(view::Live::Is((14.0, 8.0, 14.0, 8.0)))
+            let _ = tb.box(fn(w : view::View) -> Unit {
+              let _ = w.words(view::Live::Is("Solid Toast"), look=words_at(ovl_type_body)).ink(view::Live::By(fn() { colors().content }))
+            })
+          })
+          let _ = liquid_tooltip_bubble_node(col, fn() { "Solid Tip" }, shortcut=fn() { "⌘P" })
+        })
+      },
+      dark=dark,
+      w=700.0,
+      h=600.0,
+    )
+    ts.run_shown(springs_out)
+    debug_assert(count_liquid_glass(ts) == 0, "glass_solid=true must emit 0 liquid glass")
+    assert_clean_tester(ts, "overlay shells solid")
+    ui::set_glass_solid(None)
+    ts.dispose()
+  }
+}
+
+test "liquid_drawer_headless_no_scrim_and_narrow_width_clamping" {
+  ui::set_glass_solid(None)
+  let open = signals::signal(true)
+  let t = ovl_host_case(
+    fn(_page : view::View, host : view::View) -> Unit {
+      let _ = liquid_drawer_node(
+        host,
+        fn() { open.get() },
+        fn() -> Unit { open.set(false) },
+        fn() { "Workspace Sidebar" },
+        fn(b : view::View) -> Unit {
+          let _ = b.box(fn(w : view::View) -> Unit {
+            let _ = w.words(view::Live::Is("Headless custom header"), look=words_at(ovl_type_body)).ink(view::Live::By(fn() { colors().content }))
+          })
+        },
+        width=360.0,
+        show_header=false,
+        scrim=false,
+        inset=10.0,
+        body_pad=16.0,
+      )
+    },
+    w=300.0,
+    h=600.0,
+  )
+  t.set_a11y(true)
+  t.run_shown(springs_out)
+  let rect = require_drawn(t, "Workspace Sidebar", view::Role::Dialog)
+  debug_assert((rect.w - 280.0).abs() < 1.0, "expected clamped drawer width 280")
+  let close_opt = t.drawn_by_name("Close", role=view::Role::Button)
+  let has_close = match close_opt { Some(_) => true; None => false }
+  debug_assert(!has_close, "show_header=false must omit built-in Close button")
+  assert_no_nested_glass(t, label="liquid_drawer_headless_narrow", allow_large_overlay=true)
+  assert_clean_tester(t, "liquid_drawer_headless_narrow")
+  t.dispose()
+}
+
+test "liquid_toast_horizontal_swipe_to_dismiss_and_spring_back" {
+  ui::set_glass_solid(None)
+  let visible = signals::signal(true)
+  let dismissed = ui::ref_new(0)
+  let t = ovl_host_case(
+    fn(page : view::View, _host : view::View) -> Unit {
+      let _ = page.box(fn(col : view::View) -> Unit {
+        col.width(view::Live::Is(Some(360.0)))
+        let _ = liquid_toast_node(
+          col,
+          fn() { visible.get() },
+          fn() { "Swipeable notice" },
+          on_dismiss=fn() -> Unit {
+            dismissed.v = dismissed.v + 1
+            visible.set(false)
+          },
+        )
+      })
+    },
+    w=600.0,
+    h=400.0,
+  )
+  t.run_shown(springs_out)
+  let r = require_drawn(t, "Swipeable notice", view::Role::Status)
+  let cx = r.x + r.w * 0.5
+  let cy = r.y + r.h * 0.5
+  // Short drag (30pt < 72pt) springs back and stays visible
+  t.press_at(cx, cy)
+  t.frame(ms=a_frame)
+  t.move_to(cx + 30.0, cy)
+  t.frame(ms=200.0)
+  t.release(cx + 30.0, cy)
+  t.run_shown(springs_out)
+  debug_assert(visible.get() && dismissed.v == 0, "short drag must not dismiss toast")
+  // Long swipe right (110pt > 72pt) triggers on_dismiss
+  t.press_at(cx, cy)
+  t.frame(ms=a_frame)
+  t.move_to(cx + 110.0, cy)
+  t.frame(ms=200.0)
+  t.release(cx + 110.0, cy)
+  t.run_shown(springs_out)
+  debug_assert(!visible.get() && dismissed.v == 1, "long horizontal swipe must dismiss toast")
+  t.dispose()
+}
+
+test "liquid_tooltip_shortcut_badge_without_blocking_clicks" {
+  ui::set_glass_solid(None)
+  let clicked = ui::ref_new(0)
+  let t = ovl_host_case(
+    fn(page : view::View, host : view::View) -> Unit {
+      let _ = liquid_tooltip_node(
+        page,
+        host,
+        fn() { "Command Palette" },
+        fn(wrap : view::View) -> Unit {
+          let _ = liquid_button_node(wrap, fn() { "Palette" }, fn() -> Unit { clicked.v = clicked.v + 1 })
+        },
+        shortcut=fn() { "⌘K" },
+      )
+    },
+  )
+  let btn = require_drawn(t, "Palette", view::Role::Button)
+  let bx = btn.x + btn.w * 0.5
+  let by = btn.y + btn.h * 0.5
+  t.move_to(bx, by)
+  t.run_shown(headless::tooltip_delay_ms + springs_out)
+  require_drawn(t, "Command Palette", view::Role::Tooltip)
+  assert_clean_tester(t, "liquid_tooltip_shortcut")
+  t.tap(bx, by)
+  t.run_shown(springs_out)
+  debug_assert(clicked.v == 1, "tooltip bubble must not block clicks on trigger")
+  t.dispose()
+}
+
+test "liquid_dialog_ios27_compact_geometry_and_concentric_buttons" {
+  let modes = [false, true]
+  for dark in modes {
+    ui::set_glass_solid(None)
+    let open = signals::signal(true)
+    let t = ovl_host_case(
+      fn(_page : view::View, host : view::View) -> Unit {
+        let _ = liquid_dialog_node(
+          host,
+          fn() { open.get() },
+          fn() -> Unit { open.set(false) },
+          fn() { "Publish Invar Bundle" },
+          fn() { "Compile one pure Pion UI tree into native GPU bundles." },
+          cancel=fn() { "Cancel" },
+          action=fn() { "Publish" },
+        )
+      },
+      dark=dark,
+      w=700.0,
+      h=600.0,
+    )
+    t.set_a11y(true)
+    t.run_shown(springs_out)
+    let rect = require_drawn(t, "Publish Invar Bundle", view::Role::Dialog)
+    let cancel_btn = require_drawn(t, "Cancel", view::Role::Button)
+    let action_btn = require_drawn(t, "Publish", view::Role::Button)
+    debug_assert((rect.w - 320.0).abs() < 1.0, "expected compact dialog default width 320")
+    debug_assert((cancel_btn.h - 36.0).abs() < 0.01 && (action_btn.h - 36.0).abs() < 0.01, "dialog buttons must hit 36pt tall")
+    // The 32pt visual capsule sits centred in the 36pt hit area, `dialog_btn_inset` (12) above the card's bottom edge.
+    let cancel_gap = rect.y + rect.h - (cancel_btn.y + cancel_btn.h) + (cancel_btn.h - button_h) * 0.5
+    let action_gap = rect.y + rect.h - (action_btn.y + action_btn.h) + (action_btn.h - button_h) * 0.5
+    debug_assert((cancel_gap - dialog_btn_inset).abs() < 0.01 && (action_gap - dialog_btn_inset).abs() < 0.01, "dialog capsules must stay 12pt above the card edge")
+    debug_assert(button_h / 2.0 >= dialog_radius - dialog_btn_inset && button_h / 2.0 <= dialog_radius, "dialog buttons: 26 - 12 <= 15 <= 26")
+    t.assert_rooms(label="liquid_dialog_ios27")
+    assert_no_nested_glass(t, label="liquid_dialog_ios27")
+    assert_clean_tester(t, "liquid_dialog_ios27")
+    t.dispose()
+  }
+}
+
+test "liquid_toolbar_concentric_flat_menu_and_popover_buttons_zero_nested_glass" {
+  ui::set_glass_solid(None)
+  let menu_open = signals::signal(false)
+  let pop_open = signals::signal(false)
+  let standalone_open = signals::signal(false)
+  let chosen = ui::ref_new("")
+  let t = ovl_host_case(
+    fn(page : view::View, host : view::View) -> Unit {
+      let _ = page.box(fn(row : view::View) -> Unit {
+        row.row(view::Live::Is(true)).gap(view::Live::Is(64.0)).lines_up(view::Live::Is(Some(view::Along::Middle)))
+        liquid_toolbar_node(row, fn(tb : view::View) -> Unit {
+          liquid_menu_button_node(
+            tb,
+            host,
+            fn() { menu_open.get() },
+            fn(v : Bool) -> Unit { menu_open.set(v) },
+            fn() { "Shapes" },
+            fn() {
+              [
+                LiquidMenuEntry::item(label="Rectangle", on_select=fn() { chosen.v = "Rectangle" }),
+                LiquidMenuEntry::item(label="Ellipse", on_select=fn() { chosen.v = "Ellipse" }),
+              ]
+            },
+            flat=true,
+            ghost=true,
+            active=fn() { menu_open.get() },
+          )
+          liquid_toolbar_divider(tb, height=16.0)
+          let _ = liquid_popover_button_node(
+            tb,
+            host,
+            fn() { pop_open.get() },
+            fn(v : Bool) -> Unit { pop_open.set(v) },
+            fn() { "Stroke" },
+            fn(body : view::View) -> Unit {
+              let _ = body.box(fn(w : view::View) -> Unit {
+                let _ = w.words(view::Live::Is("Stroke Options"), look=words_at(13.0)).ink(view::Live::By(fn() { colors().content }))
+              })
+            },
+            flat=true,
+            ghost=true,
+            content_label=fn() { "Stroke Popover" },
+          )
+        })
+        let _ = liquid_popover_button_node(
+          row,
+          host,
+          fn() { standalone_open.get() },
+          fn(v : Bool) -> Unit { standalone_open.set(v) },
+          fn() { "Inspector" },
+          fn(body : view::View) -> Unit {
+            let _ = body.box(fn(w : view::View) -> Unit {
+              let _ = w.words(view::Live::Is("Standalone Panel"), look=words_at(13.0)).ink(view::Live::By(fn() { colors().content }))
+            })
+          },
+          content_label=fn() { "Inspector Popover" },
+        )
+      })
+    },
+    w=720.0,
+    h=560.0,
+  )
+  t.set_a11y(true)
+  t.run_shown(springs_out)
+  let tb_rect = require_drawn(t, "Toolbar", view::Role::Toolbar)
+  debug_assert((tb_rect.h - 38.0).abs() < 0.01, "toolbar default height must be 38pt for 19-3=16 concentricity")
+  let shapes_btn = require_drawn(t, "Shapes", view::Role::Button)
+  let stroke_btn = require_drawn(t, "Stroke", view::Role::Button)
+  let insp_btn = require_drawn(t, "Inspector", view::Role::Button)
+  debug_assert((shapes_btn.h - button_h).abs() < 0.01 && (stroke_btn.h - button_h).abs() < 0.01, "flat toolbar triggers must be 32pt")
+  assert_no_nested_glass(t, label="toolbar flat menu+popover closed")
+
+  t.tap(shapes_btn.x + shapes_btn.w * 0.5, shapes_btn.y + shapes_btn.h * 0.5)
+  t.run_shown(springs_out)
+  debug_assert(menu_open.get(), "flat menu button must open menu")
+  assert_no_nested_glass(t, label="toolbar flat menu open")
+  let rect_item = require_drawn(t, "Rectangle", view::Role::MenuItem)
+  t.tap(rect_item.x + rect_item.w * 0.5, rect_item.y + rect_item.h * 0.5)
+  t.run_shown(springs_out)
+  debug_assert(chosen.v == "Rectangle" && !menu_open.get(), "selecting menu item must fire callback and close")
+
+  t.tap(stroke_btn.x + stroke_btn.w * 0.5, stroke_btn.y + stroke_btn.h * 0.5)
+  t.run_shown(springs_out)
+  debug_assert(pop_open.get(), "flat popover button must open popover")
+  require_drawn(t, "Stroke Popover", view::Role::Dialog)
+  assert_no_nested_glass(t, label="toolbar flat popover open")
+  t.tap(stroke_btn.x + stroke_btn.w * 0.5, stroke_btn.y + stroke_btn.h * 0.5)
+  t.run_shown(springs_out)
+  debug_assert(!pop_open.get(), "tapping flat popover trigger again must close")
+
+  t.tap(insp_btn.x + insp_btn.w * 0.5, insp_btn.y + insp_btn.h * 0.5)
+  t.run_shown(springs_out)
+  debug_assert(standalone_open.get(), "standalone glass popover button must open")
+  require_drawn(t, "Inspector Popover", view::Role::Dialog)
+  assert_no_nested_glass(t, label="standalone popover open")
+  assert_clean_tester(t, "toolbar_flat_menu_and_popover")
+  t.dispose()
+}
+
+test "liquid_swatch_grid_selection_transparent_slash_a11y_and_zero_nested_glass" {
+  ui::set_glass_solid(None)
+  let selected = signals::signal(0)
+  let pop_open = signals::signal(true)
+  let swatches = [
+    LiquidSwatch::new(clear, "Transparent", transparent=true),
+    LiquidSwatch::new(0xE53935FFL, "Red"),
+    LiquidSwatch::new(0x0088FFFFL, "Blue"),
+    LiquidSwatch::new(0x34C759FFL, "Green"),
+  ]
+  let t = ovl_host_case(
+    fn(page : view::View, host : view::View) -> Unit {
+      let _ = liquid_popover_button_node(
+        page,
+        host,
+        fn() { pop_open.get() },
+        fn(v : Bool) -> Unit { pop_open.set(v) },
+        fn() { "Fill" },
+        fn(body : view::View) -> Unit {
+          let _ = liquid_swatch_grid_node(
+            body,
+            fn() { swatches },
+            fn() { selected.get() },
+            fn(i : Int) -> Unit { selected.set(i) },
+            columns=4,
+            label=fn() { "Fill Colors" },
+          )
+        },
+        content_label=fn() { "Fill Popover" },
+      )
+    },
+    w=700.0,
+    h=540.0,
+  )
+  t.set_a11y(true)
+  t.run_shown(springs_out)
+  require_drawn(t, "Fill Colors", view::Role::RadioGroup)
+  let trans_r = require_drawn(t, "Transparent", view::Role::Radio)
+  let blue_r = require_drawn(t, "Blue", view::Role::Radio)
+  debug_assert((trans_r.w - 24.0).abs() < 0.01 && (trans_r.h - 24.0).abs() < 0.01, "default swatch size 24pt")
+  debug_assert(swatch_slash_shapes(24.0, swatch_transparent_slash(is_dark())).length() == 1, "transparent swatch must produce diagonal vector slash")
+  t.tap(blue_r.x + blue_r.w * 0.5, blue_r.y + blue_r.h * 0.5)
+  t.run_shown(springs_out)
+  debug_assert(selected.get() == 2, "tapping Blue swatch must select index 2")
+  assert_no_nested_glass(t, label="liquid_swatch_grid inside popover")
+  assert_clean_tester(t, "liquid_swatch_grid")
+  t.dispose()
+}
+
+test "liquid_sheet_and_drawer_close_button_36pt_hit_target_zero_room_faults" {
+  ui::set_glass_solid(None)
+  // 1. liquid_sheet_node built-in Close button passes assert_rooms with 0 faults
+  let sheet_open = signals::signal(true)
+  let ts = ovl_host_case(
+    fn(_page : view::View, host : view::View) -> Unit {
+      let _ = liquid_sheet_node(
+        host,
+        fn() { sheet_open.get() },
+        fn() -> Unit { sheet_open.set(false) },
+        fn() { "Sheet Room Audit" },
+        fn(b : view::View) -> Unit {
+          let _ = b.box(fn(w : view::View) -> Unit {
+            let _ = w.words(view::Live::Is("Sheet body"), look=words_at(ovl_type_body)).ink(view::Live::By(fn() { colors().content }))
+          })
+        },
+        subtitle=fn() { "Hit target verification" },
+      )
+    },
+    w=800.0,
+    h=600.0,
+  )
+  ts.set_a11y(true)
+  ts.run_shown(springs_out)
+  let s_close = require_drawn(ts, "Close", view::Role::Button)
+  debug_assert((s_close.w - 36.0).abs() < 0.5 && (s_close.h - 36.0).abs() < 0.5, "liquid_sheet close hit target must be 36x36pt")
+  ts.assert_rooms(label="liquid_sheet close button")
+  assert_no_nested_glass(ts, label="liquid_sheet close button")
+  ts.dispose()
+
+  // 2. liquid_drawer_node built-in Close button passes assert_rooms with 0 faults
+  let drawer_open = signals::signal(true)
+  let td = ovl_host_case(
+    fn(_page : view::View, host : view::View) -> Unit {
+      let _ = liquid_drawer_node(
+        host,
+        fn() { drawer_open.get() },
+        fn() -> Unit { drawer_open.set(false) },
+        fn() { "Drawer Room Audit" },
+        fn(b : view::View) -> Unit {
+          let _ = b.box(fn(w : view::View) -> Unit {
+            let _ = w.words(view::Live::Is("Drawer body"), look=words_at(ovl_type_body)).ink(view::Live::By(fn() { colors().content }))
+          })
+        },
+        subtitle=fn() { "Hit target verification" },
+      )
+    },
+    w=800.0,
+    h=600.0,
+  )
+  td.set_a11y(true)
+  td.run_shown(springs_out)
+  let d_close = require_drawn(td, "Close", view::Role::Button)
+  debug_assert((d_close.w - 36.0).abs() < 0.5 && (d_close.h - 36.0).abs() < 0.5, "liquid_drawer close hit target must be 36x36pt")
+  td.assert_rooms(label="liquid_drawer close button")
+  assert_no_nested_glass(td, label="liquid_drawer close button")
+  td.dispose()
+}
+
+test "lg_menu_panel_external_highlighted_skips_separators" {
+  let hi = signals::signal(0)
+  let checked = signals::signal(true)
+  let t = ovl_host_case(
+    fn(page : view::View, _host : view::View) -> Unit {
+      let _ = liquid_menu_panel_node(
+        page,
+        fn() {
+          [
+            LiquidMenuEntry::item(label="Insert Heading", on_select=fn() -> Unit { () }),
+            LiquidMenuEntry::separator(),
+            LiquidMenuEntry::check(label="Show Grid", checked=fn() { checked.get() }, on_toggle=fn() -> Unit { checked.set(!checked.untracked()) }),
+            LiquidMenuEntry::item(label="Delete Layer", on_select=fn() -> Unit { () }, destructive=true),
+          ]
+        },
+        fn() -> Unit { () },
+        highlighted=fn() { hi.get() },
+      )
+    },
+    w=420.0,
+    h=320.0,
+  )
+  t.run_shown(springs_out)
+  assert_no_nested_glass(t, label="menu_panel_highlighted_0")
+  // Switch external highlight past separator onto check item (index 1) and third item (index 2)
+  hi.set(1)
+  t.run_shown(springs_out)
+  hi.set(2)
+  t.run_shown(springs_out)
+  hi.set(-1)
+  t.run_shown(springs_out)
+  assert_no_nested_glass(t, label="menu_panel_highlighted_cleared")
+  t.dispose()
+}
+
+test "lg_popover_close_on_outside_false_stays_open_on_outside_tap" {
+  let open = signals::signal(true)
+  let t = ovl_host_case(
+    fn(page : view::View, host : view::View) -> Unit {
+      let _ = liquid_popover_button_node(
+        page,
+        host,
+        fn() { open.get() },
+        fn(v : Bool) -> Unit { open.set(v) },
+        fn() { "Brush" },
+        fn(body : view::View) -> Unit {
+          let _ = body.box(fn(w : view::View) -> Unit {
+            let _ = w
+            .words(view::Live::Is("Brush Inspector"), look=words_at(ovl_type_body))
+            .ink(view::Live::By(fn() { colors().content }))
+          })
+        },
+        close_on_outside=false,
+        close_on_escape=true,
+      )
+    },
+    w=600.0,
+    h=420.0,
+  )
+  t.run_shown(springs_out)
+  debug_assert(open.get(), "popover should start open")
+  // Tap far outside the popover — must remain open when close_on_outside=false
+  t.tap(560.0, 380.0)
+  t.run_shown(springs_out)
+  debug_assert(open.get(), "popover with close_on_outside=false must stay open on outside tap")
+  // Escape still closes when close_on_escape=true
+  t.key(ui::key_escape)
+  t.run_shown(springs_out)
+  debug_assert(!open.get(), "popover with close_on_escape=true must close on Escape")
+  t.dispose()
+}
+
+test "lg_popover_custom_radius_and_pad_concentric_32pt_circle_button" {
+  ui::set_glass_solid(None)
+  let open = signals::signal(true)
+  let tapped = ui::ref_new(0)
+  let t = ovl_host_case(
+    fn(page : view::View, host : view::View) -> Unit {
+      let _ = liquid_popover_node(
+        page,
+        host,
+        fn() { open.get() },
+        fn(v : Bool) -> Unit { open.set(v) },
+        fn() { "Actions" },
+        fn(tr : view::View, _disc : headless::Disclosure) -> Unit {
+          let _ = tr
+          .width(view::Live::Is(Some(36.0)))
+          .height(view::Live::Is(Some(36.0)))
+          .radius(view::Live::Is(18.0))
+          .ground(view::Live::By(fn() { colors().accent }))
+        },
+        fn() { "Concentric Popover" },
+        fn(body : view::View) -> Unit {
+          body.row(view::Live::Is(true)).gap(view::Live::Is(8.0))
+          let _ = body.box(fn(circle : view::View) -> Unit {
+            let _ = circle
+            .width(view::Live::Is(Some(32.0)))
+            .height(view::Live::Is(Some(32.0)))
+            .radius(view::Live::Is(16.0))
+            .ground(view::Live::By(fn() { colors().accent }))
+            .says(view::Live::Is(Some(view::said(view::Role::Button, label="Circle"))))
+            .on_press(fn() { tapped.v = tapped.v + 1 })
+          })
+        },
+        width=120.0,
+        radius=22.0,
+        pad=6.0,
+        close_on_outside=false,
+      )
+    },
+    w=600.0,
+    h=420.0,
+  )
+  t.set_a11y(true)
+  t.run_shown(springs_out)
+  require_drawn(t, "Concentric Popover", view::Role::Dialog)
+  t.assert_corners(label="lg_popover_custom_radius_22_pad_6")
+  assert_no_nested_glass(t, label="lg_popover_custom_radius_22_pad_6")
+  t.dispose()
+}

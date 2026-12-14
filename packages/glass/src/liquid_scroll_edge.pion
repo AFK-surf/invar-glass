@@ -1,0 +1,95 @@
+import "signals"
+import "view"
+
+// Progressive variable-blur scroll-edge backdrop (`UIScrollEdgeEffect.soft`).
+
+///|
+/// Which edge of a scroll viewport a `liquid_scroll_edge_node` softens.
+
+#derive(Eq)
+pub enum ScrollEdgeSide {
+  Top
+  Bottom
+}
+///|
+/// Decorates an existing scroll-edge fill node `fill` in place (zero wrapper nodes, one binding) with
+/// `liquid_scroll_edge_glass(bg=bg())` while `active()` is true, and `None` when inactive (zero hidden glass).
+pub fn liquid_scroll_edge_fill_decorate(fill : view::View, bg : () -> Int64, active? : () -> Bool) -> view::View {
+  let active = match active { Some(v) => v, None => fn() { true } }
+
+  fill.glass(.By(fn() {
+    if active() {
+      Some(liquid_scroll_edge_glass(bg=bg(), pure=false))
+    } else {
+      Option::None
+    }
+  }), loc="ui/src/glass/liquid_scroll_edge.pion:20:3-26:61")
+}
+
+///|
+/// Native four-platform progressive variable-blur scroll-edge backdrop (`UIScrollEdgeEffect.soft`, `progressive=true`)
+/// anchored to the `Top` or `Bottom` edge of `parent`.
+///
+/// Blurs scrolled content smoothly over `fade_h` within a `base_h`-tall band, emits zero hidden glass
+/// instances when `base_h(fill) <= 0.0`, and when `shield=true` (default) blocks click-through onto scrolled content
+/// behind floating top/bottom bars without affecting hover.
+
+pub fn liquid_scroll_edge_node(parent : view::View, base_h : (view::View) -> Double, fade_h : (view::View) -> Double, side? : ScrollEdgeSide, bg? : () -> Int64, bg_by? : (view::View) -> Int64, from_top? : Bool, shield? : Bool, pure? : Bool, loc~ : String = "") -> view::View {
+  let side = match side { Some(v) => v, None => ScrollEdgeSide::Top }
+  let from_top = from_top.unwrap_or(false)
+  let shield = shield.unwrap_or(true)
+  let pure = pure.unwrap_or(false)
+
+  let build_scrim = fn(scrim : view::View) {
+    scrim
+    .width_share(.Is(1.0), loc="ui/src/glass/liquid_scroll_edge.pion:45:5-45:82")
+    .height(.By(fn() { Some(base_h(scrim)) }), loc="ui/src/glass/liquid_scroll_edge.pion:46:5-46:103")
+    .fades(.By(fn() {
+      match side {
+        ScrollEdgeSide::Top => (0.0, 0.0, 0.0, fade_h(scrim))
+        ScrollEdgeSide::Bottom => (0.0, fade_h(scrim), 0.0, 0.0)
+      }
+    }), loc="ui/src/glass/liquid_scroll_edge.pion:47:5-52:63")
+    |> ignore
+    scrim.box(fn(fill) {
+      // Register fill in inputs_in via pointed() while keeping points=false when shield=true so Tree::target_at
+      // visits fill and applies Node::covers to block click-through onto scrolled content without affecting hover.
+      fill
+      .width_share(.Is(1.0), loc="ui/src/glass/liquid_scroll_edge.pion:58:7-58:84")
+      .height_share(.Is(1.0), loc="ui/src/glass/liquid_scroll_edge.pion:59:7-59:85")
+      .glass(.By(fn() {
+        if base_h(fill) > 0.0 {
+          let color = match bg_by {
+            Some(f) => f(fill)
+            Option::None =>
+            match bg {
+              Some(f) => f()
+              Option::None => clear
+            }
+          }
+          Some(liquid_scroll_edge_glass(bg=color, pure=pure))
+        } else {
+          Option::None
+        }
+      }), loc="ui/src/glass/liquid_scroll_edge.pion:60:7-74:65")
+      .points(.Is(false))
+      |> ignore
+      if shield {
+        signals::untracked(fn() { fill.pointed() }) |> ignore
+      }
+    }, loc="ui/src/glass/liquid_scroll_edge.pion:54:5-80:62")
+    |> ignore
+  }
+  match side {
+    ScrollEdgeSide::Top =>
+    parent.box(made_for=loc, fn(scrim) {
+      scrim.over(.Is(true), from_top=from_top, loc="ui/src/glass/liquid_scroll_edge.pion:86:7-86:103") |> ignore
+      build_scrim(scrim)
+    }, loc="ui/src/glass/liquid_scroll_edge.pion:85:5-88:62")
+    ScrollEdgeSide::Bottom =>
+    parent.box(made_for=loc, fn(wrap) {
+      wrap.over(.Is(true), loc="ui/src/glass/liquid_scroll_edge.pion:91:7-91:82").points(.Is(false)).lies_along(.Is(.End), loc="ui/src/glass/liquid_scroll_edge.pion:91:7-91:179") |> ignore
+      wrap.box(build_scrim, loc="ui/src/glass/liquid_scroll_edge.pion:92:7-92:83") |> ignore
+    }, loc="ui/src/glass/liquid_scroll_edge.pion:90:5-93:62")
+  }
+}

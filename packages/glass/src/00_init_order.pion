@@ -1,0 +1,130 @@
+import "signals"
+import "view"
+
+///| Topologically ordered top-level initializers (`let` and `fn init`).
+///| Emitted in deterministic dependency order to guarantee initialization safety.
+
+pub let merge_main_w : Double = 180.0
+
+pub let merge_main_h : Double = 56.0
+
+pub let merge_sat_size : Double = 56.0
+
+pub let merge_merged_gap : Double = -8.0
+
+pub let merge_separated_gap : Double = 48.0
+
+pub let merge_max_gap : Double = 72.0
+
+pub let merge_k_max : Double = 34.0
+
+pub let merge_break_gap : Double = 9.5
+
+pub let merge_contact_gap : Double = 1.5
+
+pub let bubble_radius : Double = 18.0
+
+let neutral_bubble_day : Int64 = 0xEAE8E4FFL
+
+let neutral_bubble_night : Int64 = 0x292A2EFFL
+
+pub let lm_open_duration_ms : Double = 420.0
+
+pub let lm_close_duration_ms : Double = 610.0
+
+let pill_press_lent : view::Lent[PillPressScope] = view::Lent::new()
+
+pub let liquid_pill_trigger_lent : view::Lent[PillTriggerScope] = view::Lent::new()
+
+let ctrl_seg_max_grow_x : Double = 24.0
+
+/// How long after a tap `selected` may follow it and still be that tap's (liquid_segmented_node): a choice kept by a
+/// store or a worker that answers later.
+let seg_late_tap_ms : Double = 350.0
+
+pub let ctrl_seg_hold_ms : Double = 200.0
+
+let ctrl_seg_drag_lean : Double = 0.25
+
+let slider_stops_lean : Double = 0.25
+
+let slider_track_held_grow : Double = 0.0
+
+let dark_said : signals::Signal[Option[Bool]] = signals::signal(Option::None)
+
+pub let light : Colors = Colors::{
+  accent: 0x0088FFFFL,
+  toggle_on: 0x34C759FFL,
+  track: 0x7878802AL,
+  container: 0xFAFAFA66L,
+  content: 0x000000FFL,
+  lens_idle: 0x0000001AL,
+  paper: 0xFFFFFFE6L,
+}
+
+pub let dark : Colors = Colors::{
+  accent: 0x0091FFFFL,
+  toggle_on: 0x30D158FFL,
+  track: 0x78788037L,
+  container: 0x12121266L,
+  content: 0xFFFFFFFFL,
+  lens_idle: 0xFFFFFF1AL,
+  paper: 0x121212E6L,
+}
+
+pub let white : Int64 = 0xFFFFFFFFL
+
+pub let black : Int64 = 0x000000FFL
+
+pub let clear : Int64 = 0x00000000L
+
+pub let shadow_default : (Double, Double, Int64) = (12.0, 4.0, 0x0000001AL)
+
+pub let shadow_thumb : (Double, Double, Int64) = (2.0, 4.0 / 6.0, 0x0000000DL)
+
+pub let shadow_none : (Double, Double, Int64) = (0.0, 0.0, 0x00000000L)
+
+pub let toggle_w : Double = 63.0
+
+pub let toggle_h : Double = 28.0
+
+pub let thumb_w : Double = 37.0
+
+pub let thumb_h : Double = 24.0
+
+pub let toggle_pad : Double = 2.0
+
+pub let thumb_held_scale : Double = 1.60
+
+pub let slider_thumb_w : Double = 38.0
+
+pub let slider_thumb_h : Double = 24.0
+
+pub let slider_thumb_held_scale : Double = 38.0 / 24.0
+
+pub let slider_track_h : Double = 6.0
+
+pub let type_body : Double = 16.0
+
+pub let weight_medium : Int = 500
+
+let ctrl_seg_pad : Double = 3.0
+
+pub let ctrl_seg_held_scale : Double = 1.15
+
+let ctrl_seg_px : Double = 12.0
+
+let ctrl_focus_w : Double = 2.0
+
+let ctrl_type_label : Double = 13.0
+
+let ctrl_type_caption : Double = 12.0
+
+let ctrl_type_seg : Double = 14.0
+
+pub let tab_lens_dispersion : Double = 0.16
+
+let ovl_popover_radius : Double = 22.0
+
+// shared floor where segmented glass lens alpha and solid-pill lift both reach exact 0.
+let seg_lens_alpha_floor : Double = 0.05

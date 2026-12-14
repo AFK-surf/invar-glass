@@ -1,0 +1,613 @@
+import "halt"
+import "motion"
+import "signals"
+import "view"
+
+// Ported from Kyant0/AndroidLiquidGlass (Apache-2.0): catalog/utils/DampedDragAnimation.kt. A value dragged along a
+// range and the glass that follows it: the value by a stiff spring (1, 1000), how fast it goes by a soft one (0.5, 300),
+// how far it is held (1, 1000) and how large it is drawn across and down (0.6 and 0.7, 250), each a closed-form way of
+// the UI runtime's (@motion.NodeWay), set off from the moment of its cause and drawn where it is at the moment it is drawn: no
+// frame loop, so a run is the same at any frame rate.
+//
+// Kotlin's coroutines become moments on the node's timeline: `release` lets go once the value is within 2.5% of its
+// range of where it goes (snapshotFlow's filter), at the moment its way says it is (worked out from its way, not
+// watched); the speed is the finger's (the value's change over the time between two drags, VelocityTracker's), eased
+// by its spring, and eased to nothing at the moment the value comes to rest.
+
+///|
+/// The value spring's (DampedDragAnimation's valueAnimationSpec) at `threshold`.
+fn value_spring(threshold : Double) -> motion::Spec {
+  motion::spring(ratio=1.0, stiffness=1000.0, threshold=threshold) // det-ok(motion-spring): DampedDragAnimation.kt valueAnimationSpec, ported 1:1
+}
+
+///|
+/// The speed's spring: critically damped (same stiffness=300.0 as DampedDragAnimation.kt velocityAnimationSpec,
+/// ratio=1.0 instead of 0.5) so `speed` decays monotonically to 0 without an underdamped zero-crossing
+/// rebound in `|speed|` (`jelly`) during drag settle (#568).
+fn speed_spring(threshold : Double) -> motion::Spec {
+  motion::spring(ratio=1.0, stiffness=300.0, threshold=threshold * 10.0) // det-ok(motion-spring): critically damped velocityAnimationSpec to prevent |speed| zero-crossing rebound (#568)
+}
+
+///|
+/// A value dragged along `lo` … `hi` and the glass that follows it (DampedDragAnimation): bound to the node whose
+/// timeline its ways run on (`attach`), then pressed, dragged and let go by its control.
+// letting_go_scheduled and stilling_scheduled are read only by whitebox tests.
+
+pub struct DampedDrag {
+  priv mut lo : Double
+  priv mut hi : Double
+  priv threshold : Double
+  priv rest_scale : Double
+  priv held_scale : Double
+  priv value : motion::NodeWay
+  priv speed : motion::NodeWay
+  priv press : motion::NodeWay
+  priv scale_x : motion::NodeWay
+  priv scale_y : motion::NodeWay
+  priv node : signals::Ref[Option[view::View]]
+  priv active_driver : signals::Ref[Option[view::View]]
+  priv gest_owner : signals::Ref[Option[view::View]]
+  priv gest_seq : signals::Signal[Int]
+  priv host_seq : signals::Signal[Int]
+  priv bounds_seq : signals::Signal[Int]
+  priv last : signals::Ref[Option[(Double, Double)]]
+  priv letting_go : signals::Ref[Option[() -> Unit]]
+  priv stilling : signals::Ref[Option[() -> Unit]]
+  priv last_release : signals::Ref[(Double, Bool, Double)]
+  priv mut letting_go_scheduled : Int
+  priv mut stilling_scheduled : Int
+}
+
+///|
+/// At `initial` along `lo` … `hi`, resting within `threshold`, drawn `rest_scale` times as large at rest and
+/// `held_scale` held.
+pub fn DampedDrag::new(initial : Double, lo~ : Double, hi~ : Double, threshold? : Double, rest_scale? : Double, held_scale~ : Double) -> DampedDrag {
+  let threshold = threshold.unwrap_or(0.001)
+  let rest_scale = rest_scale.unwrap_or(1.0)
+
+  let v = clamp(initial, lo, hi)
+  DampedDrag::{
+    lo: lo,
+    hi: hi,
+    threshold: threshold,
+    rest_scale: rest_scale,
+    held_scale: held_scale,
+    value: motion::NodeWay::new(v),
+    speed: motion::NodeWay::new(0.0),
+    press: motion::NodeWay::new(0.0),
+    scale_x: motion::NodeWay::new(rest_scale),
+    scale_y: motion::NodeWay::new(rest_scale),
+    node: signals::ref_new(Option::None),
+    active_driver: signals::ref_new(Option::None),
+    gest_owner: signals::ref_new(Option::None),
+    gest_seq: signals::signal(0),
+    host_seq: signals::signal(0),
+    bounds_seq: signals::signal(0),
+    last: signals::ref_new(Option::None),
+    letting_go: signals::ref_new(Option::None),
+    stilling: signals::ref_new(Option::None),
+    last_release: signals::ref_new((0.025, false, 0.0)),
+    letting_go_scheduled: 0,
+    stilling_scheduled: 0,
+  }
+}
+
+///|
+/// Its ways run on `n`'s timeline from now on (its control's node).
+pub fn DampedDrag::attach(self : DampedDrag, n : view::View) -> Unit {
+  let same = match self.node.v {
+    Some(cur) => physical_equal(cur, n)
+    Option::None => false
+  }
+  if same {
+    return
+  }
+  let had_release = self.letting_go.v is Some(_)
+  self.cancel_release()
+  self.cancel_still()
+  self.last.v = Option::None
+  self.clear_gest_owner()
+  self.node.v = Some(n)
+  self.host_seq.set(self.host_seq.untracked() + 1)
+  if had_release {
+    if n.alive() {
+      let (wf, rel, pc) = self.last_release.v
+      self.release(within_frac=wf, relative_trip=rel, press_cutoff=pc)
+    } else {
+      self.drop_lens()
+    }
+  } else if signals::untracked(fn() { self.pressing() }) {
+    self.drop_lens()
+  }
+}
+
+///|
+/// Attach `self` to `n` only when it does not already have a live host view.
+fn DampedDrag::attach_if_needed(self : DampedDrag, n : view::View) -> Unit {
+  match self.node.v {
+    Some(cur) if cur.alive() => ()
+    _ => self.attach(n)
+  }
+}
+
+///|
+/// Claim active gesture ownership for `owner` so unrelated hosts sharing this drag never cancel its lens.
+pub fn DampedDrag::claim_gesture(self : DampedDrag, owner : view::View) -> Unit {
+  let same_owner = match self.gest_owner.v {
+    Some(cur) => physical_equal(cur, owner)
+    Option::None => false
+  }
+  self.active_driver.v = Some(owner)
+  self.gest_owner.v = Some(owner)
+  if !same_owner {
+    self.host_seq.set(self.host_seq.untracked() + 1)
+  }
+}
+
+///|
+/// Whether `owner` is the current gesture owner (by reference identity).
+pub fn DampedDrag::gesture_owned_by(self : DampedDrag, owner : view::View) -> Bool {
+  match self.gest_owner.v {
+    Some(cur) => physical_equal(cur, owner)
+    Option::None => false
+  }
+}
+
+///|
+/// Whether `owner` owns this drag's lens display (active gesture owner, or attached host when no gesture claimed).
+fn DampedDrag::lens_owned_by(self : DampedDrag, owner : view::View) -> Bool {
+  let _ = self.host_seq.get()
+  match self.gest_owner.v {
+    Some(cur) => physical_equal(cur, owner)
+    Option::None => self.same_host(Some(owner))
+  }
+}
+
+///|
+/// Whether another live host view currently owns an active gesture on this drag (including lens-less modes).
+fn DampedDrag::gesture_active_elsewhere(self : DampedDrag, owner : view::View) -> Bool {
+  match self.gest_owner.v {
+    Some(cur) => !physical_equal(cur, owner) && cur.alive()
+    Option::None => false
+  }
+}
+
+///|
+/// Clear gesture ownership and notify any sibling hosts waiting for gesture release.
+fn DampedDrag::clear_gest_owner(self : DampedDrag) -> Unit {
+  if self.gest_owner.v is Some(_) {
+    self.gest_owner.v = Option::None
+    self.gest_seq.set(self.gest_seq.untracked() + 1)
+    self.host_seq.set(self.host_seq.untracked() + 1)
+  }
+}
+
+///|
+/// Reactive generation counter bumped whenever gesture ownership or host attachment is released.
+fn DampedDrag::gesture_gen(self : DampedDrag) -> Int {
+  self.gest_seq.get()
+}
+
+///|
+/// Claim active control driver ownership for `owner` (distinct from timeline-anchor `node`).
+fn DampedDrag::claim_driver(self : DampedDrag, owner : view::View) -> Unit {
+  self.active_driver.v = Some(owner)
+}
+
+///|
+/// Whether another live control host view is currently driving this drag.
+fn DampedDrag::has_other_host(self : DampedDrag, owner : view::View) -> Bool {
+  match self.active_driver.v {
+    Some(cur) => !physical_equal(cur, owner) && cur.alive()
+    Option::None => false
+  }
+}
+
+///|
+/// Explicitly relinquish driver ownership, host attachment, and gesture ownership for `owner`
+/// (e.g. when hidden or unmounted), waking sibling hosts waiting to replay a deferred sync.
+fn DampedDrag::relinquish_host(self : DampedDrag, owner : view::View) -> Unit {
+  let mut changed = false
+  match self.active_driver.v {
+    Some(cur) if physical_equal(cur, owner) => {
+      self.active_driver.v = Option::None
+      changed = true
+    }
+    _ => ()
+  }
+  if self.same_host(Some(owner)) {
+    self.node.v = Option::None
+    changed = true
+  }
+  if self.gesture_owned_by(owner) {
+    self.gest_owner.v = Option::None
+    changed = true
+  }
+  if changed {
+    self.gest_seq.set(self.gest_seq.untracked() + 1)
+    self.host_seq.set(self.host_seq.untracked() + 1)
+  }
+}
+
+///|
+/// Release gesture ownership for `owner` when no lens press or deferred release remains active.
+fn DampedDrag::end_gesture(self : DampedDrag, owner : view::View) -> Unit {
+  if self.gesture_owned_by(owner) && !signals::untracked(fn() { self.pressing() }) && !self.has_pending_release() {
+    self.clear_gest_owner()
+  }
+}
+
+///|
+/// Whether a deferred `letting_go` lens-release timer is currently scheduled.
+pub fn DampedDrag::has_pending_release(self : DampedDrag) -> Bool {
+  self.letting_go.v is Some(_)
+}
+
+///|
+/// The host view whose timeline this drag is currently attached to, if any.
+pub fn DampedDrag::host_node(self : DampedDrag) -> Option[view::View] {
+  self.node.v
+}
+
+///|
+/// Whether this drag is still attached to the exact same host view `other` (by reference identity).
+pub fn DampedDrag::same_host(self : DampedDrag, other : Option[view::View]) -> Bool {
+  match (self.node.v, other) {
+    (Some(a), Some(b)) => physical_equal(a, b)
+    (None, None) => true
+    _ => false
+  }
+}
+
+///|
+/// Immediately drop any held or pending lens without scheduling any timer (used on `glass_solid`
+/// fallback or dead-host recovery).
+pub fn DampedDrag::drop_lens(self : DampedDrag) -> Unit {
+  self.cancel_release()
+  // also cancel any pending post-press tail snap on immediate lens drop.
+  self.cancel_still()
+  self.clear_gest_owner()
+  self.press.put(0.0, loc="ui/src/glass/damped_drag.pion:270:3-270:72")
+  self.scale_x.put(self.rest_scale, loc="ui/src/glass/damped_drag.pion:271:3-271:86")
+  self.scale_y.put(self.rest_scale, loc="ui/src/glass/damped_drag.pion:272:3-272:86")
+}
+
+///|
+/// Update the drag bounds (for controls whose item count may change dynamically).
+pub fn DampedDrag::set_bounds(self : DampedDrag, lo~ : Double, hi~ : Double) -> Unit {
+  if lo != self.lo || hi != self.hi {
+    self.lo = lo
+    self.hi = hi
+    self.bounds_seq.set(self.bounds_seq.untracked() + 1)
+  }
+}
+
+///|
+fn DampedDrag::at(self : DampedDrag) -> view::View {
+  match self.node.v {
+    Some(n) => n
+    Option::None => halt::saying("glass: a DampedDrag moved before it was attached to its node", loc="ui/src/glass/damped_drag.pion:289:21-289:149")
+  }
+}
+
+///|
+/// Where its value is as `n` is drawn.
+pub fn DampedDrag::value(self : DampedDrag, n : view::View) -> Double {
+  self.value.shown(n)
+}
+
+///|
+/// How far along its range its value is as `n` is drawn (0 at `lo`, 1 at `hi`).
+pub fn DampedDrag::progress(self : DampedDrag, n : view::View) -> Double {
+  let _ = self.bounds_seq.get()
+  let span = self.hi - self.lo
+  if span <= 0.0 {
+    0.0
+  } else {
+    (self.value.shown(n) - self.lo) / span
+  }
+}
+
+///|
+/// Where its value goes (targetValue), followed.
+pub fn DampedDrag::target(self : DampedDrag) -> Double {
+  self.value.target()
+}
+
+///|
+/// How far it is held as `n` is drawn (pressProgress: 0 at rest, 1 held).
+pub fn DampedDrag::pressed(self : DampedDrag, n : view::View) -> Double {
+  self.press.shown(n)
+}
+
+///|
+/// Whether the lens press target is currently raised (true on the cause frame of `press` / `animate_to`).
+pub fn DampedDrag::pressing(self : DampedDrag) -> Bool {
+  self.press.target() > 0.001
+}
+
+///|
+/// Current lens press progress sampled at `cause_at` without subscribing a view.
+pub fn DampedDrag::pressed_now(self : DampedDrag) -> Double {
+  self.press.value_at(self.at().cause_at())
+}
+
+///|
+/// Inject a one-shot critically damped velocity impulse for tap-flight horizontal jelly stretch.
+/// Callers should gate this on `!was_lifted && self.pressing()` so mid-flight re-taps preserve C1 velocity.
+pub fn DampedDrag::launch_jelly(self : DampedDrag, velocity : Double) -> Unit {
+  if velocity != 0.0 {
+    self.speed.go(self.at(), 0.0, speed_spring(self.threshold), velocity=velocity, loc="packages/glass/src/damped_drag.pion:launch_jelly")
+  }
+}
+
+///|
+/// How fast its value goes as `n` is drawn, in its ranges a second (velocity).
+pub fn DampedDrag::velocity(self : DampedDrag, n : view::View) -> Double {
+  self.speed.shown(n)
+}
+
+///|
+/// How large its glass is drawn across and down as `n` is drawn, squeezed symmetrically by how fast it goes
+/// regardless of direction: `v = |speed / per|`, across `scaleX / (1 - clamp(v × 0.75, 0, 0.2))`, down
+/// `scaleY × (1 - clamp(v × 0.25, 0, 0.2))`.
+pub fn DampedDrag::jelly(self : DampedDrag, n : view::View, per : Double) -> (Double, Double) {
+  let v = (self.speed.shown(n) / per).abs()
+  let sx = self.scale_x.shown(n) / (1.0 - clamp(v * 0.75, 0.0, 0.2))
+  let sy = self.scale_y.shown(n) * (1.0 - clamp(v * 0.25, 0.0, 0.2))
+  (sx, sy)
+}
+
+///|
+/// Held (press): its glass comes up and grows, its speed reset and tracked anew.
+pub fn DampedDrag::press(self : DampedDrag) -> Unit {
+  let n = self.at()
+  self.cancel_release()
+  self.cancel_still()
+  self.last.v = Option::None
+  self.speed.go(n, 0.0, speed_spring(self.threshold), loc="ui/src/glass/damped_drag.pion:368:3-368:105")
+  self.press.go(n, 1.0, motion::backdrop_press_spring, loc="ui/src/glass/damped_drag.pion:369:3-369:106")
+  self.scale_x.go(n, self.held_scale, motion::backdrop_scale_x_spring, loc="ui/src/glass/damped_drag.pion:370:3-370:122")
+  self.scale_y.go(n, self.held_scale, motion::backdrop_scale_y_spring, loc="ui/src/glass/damped_drag.pion:371:3-371:122")
+}
+
+///|
+fn DampedDrag::cancel_release(self : DampedDrag) -> Unit {
+  match self.letting_go.v {
+    Some(f) => {
+      self.letting_go.v = Option::None
+      f()
+    }
+    Option::None => ()
+  }
+}
+
+///|
+fn DampedDrag::cancel_still(self : DampedDrag) -> Unit {
+  match self.stilling.v {
+    Some(f) => {
+      self.stilling.v = Option::None
+      f()
+    }
+    Option::None => ()
+  }
+}
+
+///|
+/// Let go (release): its glass goes down and back to its size once its value is within `within_frac` of its range
+/// (or of the remaining trip when `relative_trip=true`) of where it goes, at once where it is already. Early-exits
+/// with 0 timers when no lens is raised.
+pub fn DampedDrag::release(self : DampedDrag, within_frac? : Double, relative_trip? : Bool, press_cutoff? : Double) -> Unit {
+  let within_frac = within_frac.unwrap_or(0.025)
+  let relative_trip = relative_trip.unwrap_or(false)
+  let press_cutoff = press_cutoff.unwrap_or(0.0)
+
+  let n = self.at()
+  self.cancel_release()
+  let now = n.cause_at()
+  if !self.pressing() && self.press.value_at(now) <= 0.001 {
+    self.clear_gest_owner()
+    return
+  }
+  self.last_release.v = (within_frac, relative_trip, press_cutoff)
+  let aim = self.value.target()
+  let down = fn() {
+    self.clear_gest_owner()
+    self.press.go(n, 0.0, motion::backdrop_press_spring, loc="ui/src/glass/damped_drag.pion:416:5-416:108")
+    self.scale_x.go(n, self.rest_scale, motion::backdrop_scale_x_spring, loc="ui/src/glass/damped_drag.pion:417:5-417:124")
+    self.scale_y.go(n, self.rest_scale, motion::backdrop_scale_y_spring, loc="ui/src/glass/damped_drag.pion:418:5-418:124")
+    // preserve exact backdrop_scale_x/y_spring bounce while visible, then snap hidden tails once press settles
+    // (or drops permanently below `press_cutoff`, e.g. segmented lens 0.05 smoothstep alpha floor).
+    let down_at = n.cause_at()
+    let press_end = self.press.end()
+    let still_at = if press_cutoff > 0.0 && press_end > down_at {
+      let mut ts = press_end
+      while ts > down_at && self.press.value_at(ts - 1.0) <= press_cutoff {
+        ts -= 1.0
+      }
+      ts
+    } else {
+      press_end
+    }
+    if still_at <= down_at {
+      if press_cutoff > 0.0 {
+        self.press.put(0.0, loc="ui/src/glass/damped_drag.pion:434:9-434:78")
+      }
+      self.scale_x.put(self.rest_scale, loc="ui/src/glass/damped_drag.pion:436:7-436:90")
+      self.scale_y.put(self.rest_scale, loc="ui/src/glass/damped_drag.pion:437:7-437:90")
+      self.speed.put(0.0, loc="ui/src/glass/damped_drag.pion:438:7-438:76")
+    } else {
+      self.cancel_still()
+      self.stilling_scheduled += 1
+      self.stilling.v = Some(n.at_moment(still_at, fn() {
+        self.stilling.v = Option::None
+        if !self.pressing() {
+          if press_cutoff > 0.0 {
+            self.press.put(0.0, loc="ui/src/glass/damped_drag.pion:446:13-446:83")
+          }
+          self.scale_x.put(self.rest_scale, loc="ui/src/glass/damped_drag.pion:448:11-448:95")
+          self.scale_y.put(self.rest_scale, loc="ui/src/glass/damped_drag.pion:449:11-449:95")
+          self.speed.put(0.0, loc="ui/src/glass/damped_drag.pion:450:11-450:81")
+        }
+      }, loc="ui/src/glass/damped_drag.pion:442:30-452:60"))
+    }
+  }
+  let within = if relative_trip {
+    let dist = (aim - self.value.value_at(now)).abs()
+    if dist <= self.threshold {
+      down()
+      return
+    }
+    dist * within_frac
+  } else {
+    (self.hi - self.lo) * within_frac
+  }
+  let near = fn(t : Double) { (self.value.value_at(t) - aim).abs() < within }
+  if near(now) || !self.value.goes_at(now) {
+    down()
+    return
+  }
+  // (the first whole millisecond its way is near, read off the way itself: it ends near, at the latest)
+  let end = self.value.end()
+  let mut t = now
+  while t < end && !near(t) {
+    t += 1.0
+  }
+  if t > end {
+    t = end
+  }
+  self.letting_go_scheduled += 1
+  let stop = n.at_moment(t, fn() {
+    self.letting_go.v = Option::None
+    down()
+  }, loc="ui/src/glass/damped_drag.pion:477:14-480:56")
+  self.letting_go.v = Some(stop)
+}
+
+///|
+/// Its value sent towards `v` (updateValue, held within its range): followed by its spring, and its speed by the
+/// change since the last such over the time between them.
+pub fn DampedDrag::update_value(self : DampedDrag, v : Double, spec? : motion::Spec) -> Unit {
+  let n = self.at()
+  let to = clamp(v, self.lo, self.hi)
+  let now = n.cause_at()
+  let span = self.hi - self.lo
+  match self.last.v {
+    Some((was, at)) if now > at && span > 0.0 => {
+      let fast = (to - was) / ((now - at) / 1000.0) / span
+      self.speed.go(n, fast, speed_spring(self.threshold), loc="ui/src/glass/damped_drag.pion:495:7-495:110")
+    }
+    _ => ()
+  }
+  self.last.v = Some((to, now))
+  let sp = match spec {
+    Some(s) => s
+    Option::None => value_spring(self.threshold)
+  }
+  self.value.go(n, to, sp, marks_turn=true, loc="ui/src/glass/damped_drag.pion:504:3-504:94")
+  self.still_at_rest(n)
+}
+
+///|
+/// Its speed eased to nothing at the moment its value comes to rest (VelocityTracker reading a still value).
+fn DampedDrag::still_at_rest(self : DampedDrag, n : view::View) -> Unit {
+  self.cancel_still()
+  let end = self.value.end()
+  self.stilling_scheduled += 1
+  self.stilling.v = Some(n.at_moment(end, fn() {
+    self.stilling.v = Option::None
+    self.last.v = Option::None
+    self.speed.go(n, 0.0, speed_spring(self.threshold), loc="ui/src/glass/damped_drag.pion:517:5-517:107")
+  }, loc="ui/src/glass/damped_drag.pion:514:26-518:56"),)
+}
+
+///|
+/// Settle smoothly to `v`, easing velocity to 0 and releasing any held lens without raising it.
+pub fn DampedDrag::settle_to(self : DampedDrag, v : Double, spec? : motion::Spec, within_frac? : Double, relative_trip? : Bool, press_cutoff? : Double) -> Unit {
+  let within_frac = within_frac.unwrap_or(0.025)
+  let relative_trip = relative_trip.unwrap_or(false)
+  let press_cutoff = press_cutoff.unwrap_or(0.0)
+
+  let n = self.at()
+  self.cancel_still()
+  self.last.v = Option::None
+  let to = clamp(v, self.lo, self.hi)
+  let sp = match spec {
+    Some(s) => s
+    Option::None => value_spring(self.threshold)
+  }
+  self.value.go(n, to, sp, marks_turn=true, loc="ui/src/glass/damped_drag.pion:536:3-536:94")
+  self.speed.go(n, 0.0, speed_spring(self.threshold), loc="ui/src/glass/damped_drag.pion:537:3-537:105")
+  self.release(within_frac=within_frac, relative_trip=relative_trip, press_cutoff=press_cutoff)
+}
+
+///|
+/// Tap-driven switch for segmented controls and pill tabs: claims the gesture on `owner`, lifts the clear
+/// glass lens, settles towards `v` on `spec` (default `snappy_damped`), and applies a span-scaled horizontal launch
+/// jelly impulse when the lens remains lifted. Defaults `press_cutoff=0.05` (matching `liquid_segmented_thumb_look`'s
+/// smoothstep alpha floor) so hidden spring tails settle within `ui::move_most_ms` even across rapid reversed taps.
+pub fn DampedDrag::tap_switch(self : DampedDrag, owner : view::View, v : Double, hops : Double, spec? : motion::Spec, within_frac? : Double, press_cutoff? : Double) -> Unit {
+  let sp = spec.unwrap_or(motion::snappy_damped)
+  let within_frac = within_frac.unwrap_or(0.08)
+  let press_cutoff = press_cutoff.unwrap_or(seg_lens_alpha_floor)
+
+  let lift_floor = if press_cutoff > 0.0 { press_cutoff } else { 0.001 }
+  let was_lifted = self.pressing() || self.press.value_at(owner.cause_at()) > lift_floor
+  self.claim_gesture(owner)
+  self.press()
+  self.settle_to(v, spec=sp, within_frac=within_frac, relative_trip=true, press_cutoff=press_cutoff)
+  // Only inject the one-shot launch jelly impulse when lifting from rest. A mid-flight
+  // re-tap while the lens is already lifted keeps `self.speed`'s C1 trajectory via `settle_to`:
+  // slamming an opposite-sign impulse drives `speed` across 0 (C0 V-cusp dip in `|speed|` width),
+  // while re-injecting a same-sign impulse during reversal adds `-dlw/2` against `rx` braking.
+  if !was_lifted && self.pressing() && hops != 0.0 {
+    let dir = if hops > 0.0 { 1.0 } else { -1.0 }
+    let mag = clamp(hops.abs(), 1.0, 2.0)
+    self.speed.go(owner, 0.0, speed_spring(self.threshold), velocity=dir * (38.0 + 18.0 * (mag - 1.0)), loc="ui/src/glass/damped_drag.pion:563:5-563:155")
+  }
+}
+
+///|
+/// Sent to `v` as by a hand that pressed it there and let go (animateToValue): held, its value sent there, its speed
+/// eased to nothing, let go.
+pub fn DampedDrag::animate_to(self : DampedDrag, v : Double, within_frac? : Double, relative_trip? : Bool, press_cutoff? : Double) -> Unit {
+  let within_frac = within_frac.unwrap_or(0.025)
+  let relative_trip = relative_trip.unwrap_or(false)
+  let press_cutoff = press_cutoff.unwrap_or(0.0)
+
+  self.press()
+  self.settle_to(v, within_frac=within_frac, relative_trip=relative_trip, press_cutoff=press_cutoff)
+}
+
+///|
+/// Sent smoothly to `v` without pressing or scaling (external/programmatic selection change):
+/// only its value slides to `v` on the value spring while `press` and `scale` stay at rest.
+/// If a deferred lens release is already pending and the target changes, reschedules it using `last_release`.
+pub fn DampedDrag::slide_to(self : DampedDrag, v : Double, spec? : motion::Spec) -> Unit {
+  let n = self.at()
+  let had_release = self.letting_go.v is Some(_)
+  let prev_target = self.value.target()
+  self.cancel_still()
+  self.last.v = Option::None
+  let to = clamp(v, self.lo, self.hi)
+  let sp = match spec {
+    Some(s) => s
+    Option::None => value_spring(self.threshold)
+  }
+  self.value.go(n, to, sp, marks_turn=true, loc="ui/src/glass/damped_drag.pion:594:3-594:94")
+  self.speed.go(n, 0.0, speed_spring(self.threshold), loc="ui/src/glass/damped_drag.pion:595:3-595:105")
+  if had_release && (to - prev_target).abs() > 0.0 {
+    let (wf, rel, pc) = self.last_release.v
+    self.release(within_frac=wf, relative_trip=rel, press_cutoff=pc)
+  }
+}
+
+///|
+/// Gesture cancelled: slide smoothly back to `v`, ease velocity to 0, and release any held lens.
+pub fn DampedDrag::cancel_to(self : DampedDrag, v : Double, spec? : motion::Spec, within_frac? : Double, relative_trip? : Bool, press_cutoff? : Double) -> Unit {
+  let within_frac = within_frac.unwrap_or(0.025)
+  let relative_trip = relative_trip.unwrap_or(false)
+  let press_cutoff = press_cutoff.unwrap_or(0.0)
+
+  self.settle_to(v, spec?=spec, within_frac=within_frac, relative_trip=relative_trip, press_cutoff=press_cutoff)
+}

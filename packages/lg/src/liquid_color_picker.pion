@@ -1,0 +1,805 @@
+// HSVA custom color picker with 2D saturation/value canvas, 6-stop hue bar,
+// checkerboard alpha bar, and flat Hex / Opacity text inputs.
+// Zero internal Glass::liquid and zero custom shaders so it composes safely inside
+// liquid_popover_node and liquid_panel_node across all GPU backends.
+
+import "color"
+import "headless"
+import "paint"
+import "signals"
+import "ui"
+import "view"
+
+// ---------------------------------------------------------------------------
+// Color conversion & formatting utilities (RGBA8888: 0xRRGGBBAAL)
+// Delegated to Layer-0 `packages/color` SSOT.
+// ---------------------------------------------------------------------------
+
+/// Convert an RGBA8888 color (`0xRRGGBBAAL`) to `(h, s, v, a)` with `h ∈ [0, 360)` and `s, v, a ∈ [0, 1]`.
+pub fn rgba_to_hsva(c : Int64) -> (Double, Double, Double, Double) {
+  let hsv = color::srgba_to_hsva(color::unpack_rgba8(c))
+  (hsv.h, hsv.s, hsv.v, hsv.alpha)
+}
+
+/// Convert HSVA (`h` in degrees, `s, v, a ∈ [0, 1]`) to RGBA8888 (`0xRRGGBBAAL`).
+pub fn hsva_to_rgba(h : Double, s : Double, v : Double, a : Double) -> Int64 {
+  color::pack_rgba8(color::hsva_to_srgba(color::Hsva::new(h, s, v, alpha=a)))
+}
+
+fn cp_is_space(cu : Int) -> Bool {
+  cu == 32 || cu == 9 || cu == 10 || cu == 13
+}
+
+fn cp_trimmed_hex_len(raw : String) -> Int {
+  let n = raw.length()
+  let mut lo = 0
+  while lo < n && cp_is_space(raw.code_unit_at(lo)) {
+    lo += 1
+  }
+  let mut hi = n
+  while hi > lo && cp_is_space(raw.code_unit_at(hi - 1)) {
+    hi -= 1
+  }
+  if lo < hi && raw.code_unit_at(lo) == 35 {
+    lo += 1
+  }
+  hi - lo
+}
+
+/// Parse a hex color string (`#RGB`, `#RRGGBB`, `#RRGGBBAA`, optional `#`, trimmed, case-insensitive)
+/// into RGBA8888 (`0xRRGGBBAAL`). 3- and 6-digit inputs use `fallback_alpha` (clamped to `0..255`).
+pub fn parse_hex_color(raw : String, fallback_alpha~ : Int = 255) -> Option[Int64] {
+  let len = cp_trimmed_hex_len(raw)
+  if len != 3 && len != 6 && len != 8 {
+    return None
+  }
+  let parsed = match color::parse_hex(raw) {
+    Some(rgba) => rgba
+    None => { return None }
+  }
+  if len == 8 {
+    Some(parsed)
+  } else {
+    let fa = if fallback_alpha < 0 {
+      0
+    } else if fallback_alpha > 255 {
+      255
+    } else {
+      fallback_alpha
+    }
+    Some((parsed & 0xFFFFFF00L) | fa.to_int64())
+  }
+}
+
+/// Format an RGBA8888 color as uppercase `"#RRGGBB"`.
+pub fn format_hex_color(c : Int64) -> String {
+  color::to_hex(c, include_alpha=false)
+}
+
+/// Format an RGBA8888 color's alpha channel as a rounded integer percentage string (`"0"`..`"100"`).
+pub fn format_alpha_percent(c : Int64) -> String {
+  let a = (c & 0xFFL).to_double() / 255.0
+  let pct = clamp((a * 100.0).round(), 0.0, 100.0).to_int()
+  pct.to_string()
+}
+
+fn cp_parse_alpha_percent(raw : String) -> Option[Int] {
+  let n = raw.length()
+  let mut lo = 0
+  while lo < n && cp_is_space(raw.code_unit_at(lo)) {
+    lo += 1
+  }
+  let mut hi = n
+  while hi > lo && cp_is_space(raw.code_unit_at(hi - 1)) {
+    hi -= 1
+  }
+  if hi > lo && raw.code_unit_at(hi - 1) == 37 {
+    hi -= 1
+    while hi > lo && cp_is_space(raw.code_unit_at(hi - 1)) {
+      hi -= 1
+    }
+  }
+  if lo >= hi {
+    return None
+  }
+  let mut acc = 0
+  let mut i = lo
+  while i < hi {
+    let cu = raw.code_unit_at(i)
+    if cu < 48 || cu > 57 {
+      return None
+    }
+    acc = acc * 10 + (cu - 48)
+    if acc > 1000 {
+      acc = 1000
+    }
+    i += 1
+  }
+  Some(if acc > 100 { 100 } else { acc })
+}
+
+// ---------------------------------------------------------------------------
+// Visual helpers (checkerboard & hairlines)
+// ---------------------------------------------------------------------------
+
+fn cp_hairline(d : Bool) -> Int64 {
+  if d { 0xFFFFFF29L } else { 0x0000001CL }
+}
+
+fn cp_checker_light(d : Bool) -> Int64 {
+  if d { 0x2C2C2EFFL } else { 0xFFFFFFFFL }
+}
+
+fn cp_checker_dark(d : Bool) -> Int64 {
+  if d { 0x48484CFFL } else { 0xD1D1D6FFL }
+}
+
+fn cp_checker_shapes(w : Double, h : Double, cell : Double, sq_color : Int64) -> Array[paint::Shape] {
+  let outlines : Array[(Array[Double], Bool)] = []
+  let cols = (w / cell).ceil().to_int()
+  let rows = (h / cell).ceil().to_int()
+  let mut r = 0
+  while r < rows {
+    let y0 = r.to_double() * cell
+    let y1 = dmin(h, y0 + cell)
+    let mut c = 0
+    while c < cols {
+      if (r + c) % 2 == 1 {
+        let x0 = c.to_double() * cell
+        let x1 = dmin(w, x0 + cell)
+        outlines.push(([x0, y0, x1, y0, x1, y1, x0, y1], true))
+      }
+      c += 1
+    }
+    r += 1
+  }
+  if outlines.length() == 0 {
+    []
+  } else {
+    [paint::shape_of(outlines, fill=sq_color)]
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Main component: liquid_color_picker_node
+// ---------------------------------------------------------------------------
+
+/// HSVA custom color picker with 2D SV canvas, 6-stop hue bar, optional checkerboard
+/// alpha bar, and optional flat Hex / Opacity text inputs.
+/// Contains zero `Glass::liquid` so it embeds safely inside `liquid_popover_node` and `liquid_panel_node`.
+pub fn liquid_color_picker_node(
+  parent : view::View,
+  color : () -> Int64,
+  on_change : (Int64) -> Unit,
+  width~ : Double = 224.0,
+  canvas_height~ : Double = 136.0,
+  show_alpha~ : Bool = true,
+  show_inputs~ : Bool = true,
+  label~ : () -> String = fn() { "Color Picker" },
+  loc~ : String = "",
+) -> view::View {
+  // (the colour field is a block: 12, or in a popover, a sheet or a card concentric with the corner it leaves it, at
+  // least a block's: `max(R - pad, 12)`)
+  let enclosed = enclosed_radius_in(parent)
+  let corner = fn(_own : Double) -> Double {
+    match enclosed {
+      Some(ir) => dmin(r_card, dmax(ir, r_block))
+      None => r_block
+    }
+  }
+  let init_c = signals::untracked(color)
+  let (init_h, init_s, init_v, init_a) = rgba_to_hsva(init_c)
+  let hue_sig = signals::signal(init_h)
+  let sat_sig = signals::signal(init_s)
+  let val_sig = signals::signal(init_v)
+  let alpha_sig = signals::signal(init_a)
+  let last_emitted = ui::ref_new(init_c)
+  let hex_field = ui::Field::new(text=format_hex_color(init_c))
+  let alpha_field = ui::Field::new(text=format_alpha_percent(init_c))
+
+  let current_rgba = fn() -> Int64 {
+    hsva_to_rgba(
+      signals::untracked(fn() { hue_sig.get() }),
+      signals::untracked(fn() { sat_sig.get() }),
+      signals::untracked(fn() { val_sig.get() }),
+      signals::untracked(fn() { alpha_sig.get() }),
+    )
+  }
+
+  let emit_from_hsva = fn(sync_hex : Bool, sync_alpha : Bool) -> Unit {
+    let next_c = current_rgba()
+    last_emitted.v = next_c
+    if sync_hex && !signals::untracked(fn() { hex_field.focused() }) {
+      let next_hex = format_hex_color(next_c)
+      if signals::untracked(fn() { hex_field.text() }) != next_hex {
+        hex_field.set(next_hex)
+      }
+    }
+    if sync_alpha && !signals::untracked(fn() { alpha_field.focused() }) {
+      let next_pct = format_alpha_percent(next_c)
+      if signals::untracked(fn() { alpha_field.text() }) != next_pct {
+        alpha_field.set(next_pct)
+      }
+    }
+    on_change(next_c)
+  }
+
+  let hue_stops : Array[Int64] = [
+    0xFF0000FFL,
+    0xFFFF00FFL,
+    0x00FF00FFL,
+    0x00FFFFFFL,
+    0x0000FFFFL,
+    0xFF00FFFFL,
+    0xFF0000FFL,
+  ]
+
+  parent.box(loc=loc, fn(root : view::View) -> Unit {
+    root
+    .width(view::Live::Is(Some(width)))
+    .gap(view::Live::Is(10.0))
+    .says(view::Live::By(fn() { Some(view::said(view::Role::Group, label=label())) }))
+
+    root.reacts(at_start=false, color, fn(ext_c : Int64) -> Unit {
+      if ext_c == last_emitted.v {
+        return
+      }
+      last_emitted.v = ext_c
+      let (nh, ns, nv, na) = rgba_to_hsva(ext_c)
+      if ns >= 0.001 && nv >= 0.001 {
+        hue_sig.set(nh)
+      }
+      if nv >= 0.001 {
+        sat_sig.set(ns)
+      }
+      val_sig.set(nv)
+      alpha_sig.set(na)
+      let next_hex = format_hex_color(ext_c)
+      if !signals::untracked(fn() { hex_field.focused() }) && signals::untracked(fn() { hex_field.text() }) != next_hex {
+        hex_field.set(next_hex)
+      }
+      let next_pct = format_alpha_percent(ext_c)
+      if !signals::untracked(fn() { alpha_field.focused() }) && signals::untracked(fn() { alpha_field.text() }) != next_pct {
+        alpha_field.set(next_pct)
+      }
+    })
+
+    // 1. 2D Saturation / Value Canvas
+    root.box(fn(sv_wrap : view::View) -> Unit {
+      sv_wrap
+      .width(view::Live::Is(Some(width)))
+      .height(view::Live::Is(Some(canvas_height)))
+      .shrink(view::Live::Is(0.0))
+      .radius(view::Live::Is(corner(10.0)))
+
+      sv_wrap.box(fn(sv_grad : view::View) -> Unit {
+        sv_grad
+        .over(view::Live::Is(true))
+        .radius(view::Live::Is(corner(10.0)))
+        .clips(view::Live::Is(true))
+        .ground(view::Live::By(fn() { hsva_to_rgba(hue_sig.get(), 1.0, 1.0, 1.0) }))
+
+        // White horizontal gradient: opaque white at S=0 (left) -> transparent at S=1 (right)
+        sv_grad.box(fn(wf : view::View) -> Unit {
+          wf.over(view::Live::Is(true)).fades(view::Live::Is((0.0, 0.0, width, 0.0)), smooth=false)
+          let _ = wf.box(fn(ws : view::View) -> Unit {
+            let _ = ws.over(view::Live::Is(true)).ground(view::Live::Is(0xFFFFFFFFL))
+          })
+        })
+
+        // Black vertical gradient: transparent at V=1 (top) -> solid black at V=0 (bottom)
+        sv_grad.box(fn(bf : view::View) -> Unit {
+          bf.over(view::Live::Is(true)).fades(view::Live::Is((0.0, canvas_height, 0.0, 0.0)), smooth=false)
+          let _ = bf.box(fn(bs : view::View) -> Unit {
+            let _ = bs.over(view::Live::Is(true)).ground(view::Live::Is(0x000000FFL))
+          })
+        })
+
+        // Subtle inner hairline
+        let _ = sv_grad.box(fn(bd : view::View) -> Unit {
+          let _ = bd
+          .over(view::Live::Is(true))
+          .points(view::Live::Is(false))
+          .radius(view::Live::Is(corner(10.0)))
+          .edge(view::Live::By(fn() { (1.0, cp_hairline(is_dark_in(bd))) }))
+        })
+      })
+
+      // Circular SV indicator dot (sibling of clipped gradient layer so edges are never clipped)
+      sv_wrap.box(fn(dot : view::View) -> Unit {
+        let _ = dot
+        .over(view::Live::Is(true))
+        .points(view::Live::Is(false))
+        .width(view::Live::Is(Some(14.0)))
+        .height(view::Live::Is(Some(14.0)))
+        .radius(view::Live::Is(7.0))
+        .ground(view::Live::By(fn() { hsva_to_rgba(hue_sig.get(), sat_sig.get(), val_sig.get(), 1.0) }))
+        .edge(view::Live::Is((2.0, 0xFFFFFFFFL)))
+        .shadow(view::Live::Is((3.0, 1.0, 0x00000055L)))
+        .shadow_outside(view::Live::Is(true))
+        .offset(view::Live::By(fn() { (sat_sig.get() * width - 7.0, (1.0 - val_sig.get()) * canvas_height - 7.0) }))
+      })
+
+      // Interactive SV hit layer (pointer drag + keyboard arrows with Shift coarse step + value semantics)
+      let update_sv = fn(d : view::Drag) -> Unit {
+        if d.kind == view::DragIs::Off {
+          return
+        }
+        let ns = clamp(d.x / width, 0.0, 1.0)
+        let nv = clamp(1.0 - d.y / canvas_height, 0.0, 1.0)
+        sat_sig.set(ns)
+        val_sig.set(nv)
+        emit_from_hsva(true, true)
+      }
+      let _ = sv_wrap.box(fn(hit : view::View) -> Unit {
+        hit
+        .over(view::Live::Is(true))
+        .focusable(view::Live::Is(true), keys=0)
+        .says(
+          view::Live::By(fn() {
+            let sp = (sat_sig.get() * 100.0).round().to_int()
+            let vp = (val_sig.get() * 100.0).round().to_int()
+            Some(view::said(view::Role::Slider, label="Color Saturation Brightness", value="S \{sp}%, B \{vp}%"))
+          }),
+        )
+        .cursor(view::Live::Is(Some(view::Cursor::Crosshair)))
+        .gesture(
+          0.0,
+          press=fn(d : view::Drag) -> Unit {
+            hit.ask_focus()
+            update_sv(d)
+          },
+          drag=update_sv,
+        )
+        .on_key(fn(k : view::Key) -> Bool {
+          if !hit.focused() || (k.mods != 0 && k.mods != ui::mod_shift_key) {
+            return false
+          }
+          let step = if (k.mods & ui::mod_shift_key) != 0 { 0.1 } else { 0.02 }
+          if k.code == ui::key_code_left {
+            sat_sig.set(clamp(signals::untracked(fn() { sat_sig.get() }) - step, 0.0, 1.0))
+            emit_from_hsva(true, true)
+            true
+          } else if k.code == ui::key_code_right {
+            sat_sig.set(clamp(signals::untracked(fn() { sat_sig.get() }) + step, 0.0, 1.0))
+            emit_from_hsva(true, true)
+            true
+          } else if k.code == ui::key_code_up {
+            val_sig.set(clamp(signals::untracked(fn() { val_sig.get() }) + step, 0.0, 1.0))
+            emit_from_hsva(true, true)
+            true
+          } else if k.code == ui::key_code_down {
+            val_sig.set(clamp(signals::untracked(fn() { val_sig.get() }) - step, 0.0, 1.0))
+            emit_from_hsva(true, true)
+            true
+          } else {
+            false
+          }
+        })
+        lg_focus_ring(sv_wrap, fn() { hit.focus_shown() })
+      })
+    })
+
+    // 2. Hue Bar (6-segment spectrum over headless::slider)
+    headless::slider(
+      root,
+      fn() { "Hue" },
+      fn() { hue_sig.get() },
+      min=0.0,
+      max=360.0,
+      step=1.0,
+      fn(nh : Double) -> Unit {
+        hue_sig.set(nh)
+        emit_from_hsva(true, true)
+      },
+      value_text=fn(v : Double) { "\{v.round().to_int()}°" },
+      loc=loc,
+      fn(hue_row : view::View, sl : headless::Slider) -> Unit {
+        hue_row
+        .width(view::Live::Is(Some(width)))
+        .height(view::Live::Is(Some(20.0)))
+        .shrink(view::Live::Is(0.0))
+        .radius(view::Live::Is(10.0))
+        .lies_along(view::Live::Is(view::Lies::Middle))
+
+        let seg_w = width / 6.0
+        hue_row.box(fn(track : view::View) -> Unit {
+          track
+          .points(view::Live::Is(false))
+          .width(view::Live::Is(Some(width)))
+          .height(view::Live::Is(Some(12.0)))
+          .radius(view::Live::Is(6.0))
+          .clips(view::Live::Is(true))
+
+          let mut k = 0
+          while k < 6 {
+            let sx = k.to_double() * seg_w
+            let sw = if k < 5 { seg_w + 0.5 } else { width - sx }
+            let c0 = hue_stops[k]
+            let c1 = hue_stops[k + 1]
+            track.box(fn(seg : view::View) -> Unit {
+              seg
+              .over(view::Live::Is(true))
+              .points(view::Live::Is(false))
+              .width(view::Live::Is(Some(sw)))
+              .height(view::Live::Is(Some(12.0)))
+              .offset(view::Live::Is((sx, 0.0)))
+              .ground(view::Live::Is(c0))
+              let _ = seg.box(fn(fade : view::View) -> Unit {
+                fade.over(view::Live::Is(true)).points(view::Live::Is(false)).fades(view::Live::Is((sw, 0.0, 0.0, 0.0)), smooth=false)
+                let _ = fade.box(fn(top : view::View) -> Unit {
+                  let _ = top.over(view::Live::Is(true)).points(view::Live::Is(false)).ground(view::Live::Is(c1))
+                })
+              })
+            })
+            k += 1
+          }
+
+          let _ = track.box(fn(bd : view::View) -> Unit {
+            let _ = bd
+            .over(view::Live::Is(true))
+            .points(view::Live::Is(false))
+            .radius(view::Live::Is(6.0))
+            .edge(view::Live::By(fn() { (0.5, cp_hairline(is_dark_in(bd))) }))
+          })
+        })
+
+        // Hue circular thumb
+        hue_row.box(fn(thumb : view::View) -> Unit {
+          let _ = thumb
+          .over(view::Live::Is(true))
+          .points(view::Live::Is(false))
+          .width(view::Live::Is(Some(16.0)))
+          .height(view::Live::Is(Some(16.0)))
+          .radius(view::Live::Is(8.0))
+          .ground(view::Live::By(fn() { hsva_to_rgba(hue_sig.get(), 1.0, 1.0, 1.0) }))
+          .edge(view::Live::Is((2.0, 0xFFFFFFFFL)))
+          .shadow(view::Live::Is((3.0, 1.0, 0x00000055L)))
+          .shadow_outside(view::Live::Is(true))
+          .offset(view::Live::By(fn() { (clamp((hue_sig.get() / 360.0) * (width - 16.0), 0.0, width - 16.0), 2.0) }))
+        })
+        lg_focus_ring(hue_row, fn() { sl.focus_shown() })
+      },
+    )
+
+    // 3. Alpha Bar (optional, over headless::slider)
+    if show_alpha {
+      let _ = headless::slider(
+        root,
+        fn() { "Alpha" },
+        fn() { alpha_sig.get() * 100.0 },
+        min=0.0,
+        max=100.0,
+        step=1.0,
+        fn(pct : Double) -> Unit {
+          alpha_sig.set(clamp(pct / 100.0, 0.0, 1.0))
+          emit_from_hsva(true, true)
+        },
+        value_text=fn(v : Double) { "\{v.round().to_int()}%" },
+        loc=loc,
+        fn(alpha_row : view::View, sl : headless::Slider) -> Unit {
+          alpha_row
+          .width(view::Live::Is(Some(width)))
+          .height(view::Live::Is(Some(20.0)))
+          .shrink(view::Live::Is(0.0))
+          .radius(view::Live::Is(10.0))
+          .lies_along(view::Live::Is(view::Lies::Middle))
+
+          alpha_row.box(fn(track : view::View) -> Unit {
+            track
+            .points(view::Live::Is(false))
+            .width(view::Live::Is(Some(width)))
+            .height(view::Live::Is(Some(12.0)))
+            .radius(view::Live::Is(6.0))
+            .clips(view::Live::Is(true))
+            .ground(view::Live::By(fn() { cp_checker_light(is_dark_in(track)) }))
+
+            track.box(fn(chk : view::View) -> Unit {
+              let _ = chk
+              .over(view::Live::Is(true))
+              .points(view::Live::Is(false))
+              .shapes(view::Live::By(fn() { cp_checker_shapes(width, 12.0, 4.0, cp_checker_dark(is_dark_in(chk))) }))
+            })
+
+            track.box(fn(fade : view::View) -> Unit {
+              fade.over(view::Live::Is(true)).points(view::Live::Is(false)).fades(view::Live::Is((width, 0.0, 0.0, 0.0)), smooth=false)
+              let _ = fade.box(fn(solid : view::View) -> Unit {
+                let _ = solid.over(view::Live::Is(true)).points(view::Live::Is(false)).ground(view::Live::By(fn() { hsva_to_rgba(hue_sig.get(), sat_sig.get(), val_sig.get(), 1.0) }))
+              })
+            })
+
+            let _ = track.box(fn(bd : view::View) -> Unit {
+              let _ = bd
+              .over(view::Live::Is(true))
+              .points(view::Live::Is(false))
+              .radius(view::Live::Is(6.0))
+              .edge(view::Live::By(fn() { (0.5, cp_hairline(is_dark_in(bd))) }))
+            })
+          })
+
+          // Alpha circular thumb (checkerboard + current RGBA + white ring + outer shadow)
+          alpha_row.box(fn(thumb : view::View) -> Unit {
+            thumb
+            .over(view::Live::Is(true))
+            .points(view::Live::Is(false))
+            .width(view::Live::Is(Some(16.0)))
+            .height(view::Live::Is(Some(16.0)))
+            .radius(view::Live::Is(8.0))
+            .shadow(view::Live::Is((3.0, 1.0, 0x00000055L)))
+            .shadow_outside(view::Live::Is(true))
+            .offset(view::Live::By(fn() { (clamp(alpha_sig.get() * (width - 16.0), 0.0, width - 16.0), 2.0) }))
+
+            thumb.box(fn(inner : view::View) -> Unit {
+              inner
+              .over(view::Live::Is(true))
+              .points(view::Live::Is(false))
+              .radius(view::Live::Is(8.0))
+              .clips(view::Live::Is(true))
+              .ground(view::Live::By(fn() { cp_checker_light(is_dark_in(inner)) }))
+              inner.box(fn(chk : view::View) -> Unit {
+                let _ = chk
+                .over(view::Live::Is(true))
+                .points(view::Live::Is(false))
+                .shapes(view::Live::By(fn() { cp_checker_shapes(16.0, 16.0, 4.0, cp_checker_dark(is_dark_in(chk))) }))
+              })
+              let _ = inner.box(fn(tint : view::View) -> Unit {
+                let _ = tint
+                .over(view::Live::Is(true))
+                .points(view::Live::Is(false))
+                .ground(view::Live::By(fn() { hsva_to_rgba(hue_sig.get(), sat_sig.get(), val_sig.get(), alpha_sig.get()) }))
+              })
+            })
+
+            let _ = thumb.box(fn(ring : view::View) -> Unit {
+              let _ = ring
+              .over(view::Live::Is(true))
+              .points(view::Live::Is(false))
+              .radius(view::Live::Is(8.0))
+              .edge(view::Live::Is((2.0, 0xFFFFFFFFL)))
+            })
+          })
+          lg_focus_ring(alpha_row, fn() { sl.focus_shown() })
+        },
+      )
+    }
+
+    // 4. Hex & Opacity Inputs (optional)
+    if show_inputs {
+      let _ = root.box(fn(inputs_row : view::View) -> Unit {
+        inputs_row
+        .row(view::Live::Is(true))
+        .gap(view::Live::Is(8.0))
+        .lines_up(view::Live::Is(Some(view::Along::Middle)))
+        .width(view::Live::Is(Some(width)))
+
+        inputs_row.box(fn(hex_wrap : view::View) -> Unit {
+          hex_wrap
+          .grow(view::Live::Is(1.0))
+          .basis(view::Live::Is(Some(0.0)))
+          .min_width(view::Live::Is(Some(0.0)))
+
+          let apply_hex_color = fn(parsed : Int64, normalize : Bool) -> Unit {
+            let (nh, ns, nv, na) = rgba_to_hsva(parsed)
+            if ns >= 0.001 && nv >= 0.001 {
+              hue_sig.set(nh)
+            }
+            if nv >= 0.001 {
+              sat_sig.set(ns)
+            }
+            val_sig.set(nv)
+            alpha_sig.set(na)
+            last_emitted.v = parsed
+            if normalize {
+              let canon = format_hex_color(parsed)
+              if signals::untracked(fn() { hex_field.text() }) != canon {
+                hex_field.set(canon)
+              }
+            }
+            let next_pct = format_alpha_percent(parsed)
+            if !signals::untracked(fn() { alpha_field.focused() }) && signals::untracked(fn() { alpha_field.text() }) != next_pct {
+              alpha_field.set(next_pct)
+            }
+            on_change(parsed)
+          }
+
+          let _ = liquid_text_field_node(
+            hex_wrap,
+            hex_field,
+            placeholder="#000000",
+            height_by=fn() { button_h },
+            label=fn() { "Hex Color" },
+            flat=true,
+            show_label=false,
+            lead=fn(slot : view::View, _ink : () -> Int64) -> Unit {
+              let _ = slot.box(fn(sw : view::View) -> Unit {
+                sw
+                .width(view::Live::Is(Some(14.0)))
+                .height(view::Live::Is(Some(14.0)))
+                .shrink(view::Live::Is(0.0))
+                .radius(view::Live::Is(7.0))
+                .clips(view::Live::Is(true))
+                .ground(view::Live::By(fn() { cp_checker_light(is_dark_in(sw)) }))
+                sw.box(fn(chk : view::View) -> Unit {
+                  let _ = chk
+                  .over(view::Live::Is(true))
+                  .points(view::Live::Is(false))
+                  .shapes(view::Live::By(fn() { cp_checker_shapes(14.0, 14.0, 3.5, cp_checker_dark(is_dark_in(chk))) }))
+                })
+                sw.box(fn(fill : view::View) -> Unit {
+                  let _ = fill
+                  .over(view::Live::Is(true))
+                  .points(view::Live::Is(false))
+                  .ground(view::Live::By(fn() { hsva_to_rgba(hue_sig.get(), sat_sig.get(), val_sig.get(), alpha_sig.get()) }))
+                })
+                let _ = sw.box(fn(bd : view::View) -> Unit {
+                  let _ = bd
+                  .over(view::Live::Is(true))
+                  .points(view::Live::Is(false))
+                  .radius(view::Live::Is(7.0))
+                  .edge(view::Live::By(fn() { (0.5, cp_hairline(is_dark_in(bd))) }))
+                })
+              })
+            },
+            edited=fn(s : String) -> Unit {
+              let len = cp_trimmed_hex_len(s)
+              if len == 6 || len == 8 {
+                let cur_a = (clamp(signals::untracked(fn() { alpha_sig.get() }), 0.0, 1.0) * 255.0).round().to_int()
+                match parse_hex_color(s, fallback_alpha=cur_a) {
+                  Some(parsed) => apply_hex_color(parsed, false)
+                  None => ()
+                }
+              }
+            },
+            submitted=fn(s : String) -> Unit {
+              let cur_a = (clamp(signals::untracked(fn() { alpha_sig.get() }), 0.0, 1.0) * 255.0).round().to_int()
+              let cleaned = cp_sanitize_hex_for_submit(s)
+              match parse_hex_color(cleaned, fallback_alpha=cur_a) {
+                Some(parsed) => apply_hex_color(parsed, true)
+                None => hex_field.set(format_hex_color(current_rgba()))
+              }
+            },
+          )
+        })
+
+        if show_alpha {
+          let ni = headless::NumberInput::new(
+            fn() { (alpha_sig.get() * 100.0).round() },
+            fn(pct : Double) -> Unit {
+              alpha_sig.set(clamp(pct / 100.0, 0.0, 1.0))
+              let next_c = current_rgba()
+              last_emitted.v = next_c
+              let next_pct = format_alpha_percent(next_c)
+              if signals::untracked(fn() { alpha_field.text() }) != next_pct {
+                alpha_field.set(next_pct)
+              }
+              on_change(next_c)
+            },
+            min=0.0,
+            max=100.0,
+            step=1.0,
+            large_step=10.0,
+            precision=0,
+          )
+          let _ = inputs_row.box(
+            loc=loc,
+            fn(alpha_wrap : view::View) -> Unit {
+              alpha_wrap
+              .width(view::Live::Is(Some(72.0)))
+              .shrink(view::Live::Is(0.0))
+              .on_step(fn(by : Int) -> Unit {
+                if by > 0 {
+                  ni.step_up()
+                } else if by < 0 {
+                  ni.step_down()
+                }
+              })
+              .on_key(fn(k : view::Key) -> Bool {
+                if !alpha_field.focused() || k.mods != 0 {
+                  return false
+                }
+                if k.code == ui::key_code_up {
+                  ni.step_up()
+                  true
+                } else if k.code == ui::key_code_down {
+                  ni.step_down()
+                  true
+                } else if k.code == ui::key_code_page_up {
+                  ni.step_up(large=true)
+                  true
+                } else if k.code == ui::key_code_page_down {
+                  ni.step_down(large=true)
+                  true
+                } else if k.code == ui::key_code_home {
+                  ni.to_min()
+                  true
+                } else if k.code == ui::key_code_end {
+                  ni.to_max()
+                  true
+                } else {
+                  false
+                }
+              })
+
+              let _ = liquid_text_field_node(
+                alpha_wrap,
+                alpha_field,
+                placeholder="100",
+                height_by=fn() { button_h },
+                label=fn() { "Opacity" },
+                flat=true,
+                show_label=false,
+                leaves=[ui::key_code_up, ui::key_code_down, ui::key_code_page_up, ui::key_code_page_down, ui::key_code_home, ui::key_code_end],
+                trail=fn(slot : view::View, ink : () -> Int64) -> Unit {
+                  let _ = slot.words(view::Live::Is("%"), look=words_at(ctrl_type_caption)).ink(view::Live::By(ink))
+                },
+                edited=fn(s : String) -> Unit {
+                  let (clean, pct_opt) = cp_sanitize_alpha_input(s)
+                  if clean != s {
+                    alpha_field.set(clean)
+                  }
+                  match pct_opt {
+                    Some(pct) => {
+                      alpha_sig.set(pct.to_double() / 100.0)
+                      emit_from_hsva(true, false)
+                    }
+                    None => ()
+                  }
+                },
+                submitted=fn(s : String) -> Unit {
+                  match cp_parse_alpha_percent(s) {
+                    Some(pct) => {
+                      alpha_sig.set(pct.to_double() / 100.0)
+                      let next_c = current_rgba()
+                      last_emitted.v = next_c
+                      alpha_field.set(format_alpha_percent(next_c))
+                      on_change(next_c)
+                    }
+                    None => alpha_field.set(format_alpha_percent(current_rgba()))
+                  }
+                },
+              )
+            },
+          )
+        }
+      })
+    }
+  })
+}
+
+fn cp_sanitize_hex_for_submit(raw : String) -> String {
+  let buf = StringBuilder()
+  let n = raw.length()
+  let mut i = 0
+  while i < n {
+    let ch = raw.code_unit_at(i)
+    let is_hex = (ch >= 48 && ch <= 57) || (ch >= 65 && ch <= 70) || (ch >= 97 && ch <= 102)
+    if is_hex {
+      buf.write_string(raw.slice(i, i + 1))
+    }
+    i += 1
+  }
+  buf.to_string()
+}
+
+fn cp_sanitize_alpha_input(raw : String) -> (String, Option[Int]) {
+  let n = raw.length()
+  let mut i = 0
+  let mut has_digit = false
+  let mut acc = 0
+  while i < n {
+    let ch = raw.code_unit_at(i)
+    if ch >= 48 && ch <= 57 {
+      has_digit = true
+      if acc < 1000 {
+        acc = acc * 10 + (ch - 48)
+      }
+    }
+    i += 1
+  }
+  if !has_digit {
+    ("", None)
+  } else {
+    let clamped = if acc < 0 { 0 } else if acc > 100 { 100 } else { acc }
+    ("\{clamped}", Some(clamped))
+  }
+}

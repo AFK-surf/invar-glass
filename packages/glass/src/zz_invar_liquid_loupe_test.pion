@@ -1,0 +1,320 @@
+// Regression tests for iOS 27 calibrated `liquid_loupe_node` (`droplet_role = 5`).
+
+import "signals"
+import "ui"
+import "view"
+
+fn loupe_glass_check(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("liquid_loupe_test: " + msg)
+  }
+}
+
+test "liquid_loupe_node: iOS 27 115x85 droplet_role=5 lens with dispersion, 8% sheen, elevation shadow, and frosted fallback" {
+  let darks = [false, true]
+  for di in 0..<darks.length() {
+    let dark = darks[di]
+    let on = signals::signal(false)
+    let pt : signals::Signal[Option[(Double, Double)]] = signals::signal(Option::None)
+    let t = glass_test_case(dark, false, fn(page : view::View) {
+      let _ = page.box(fn(b : view::View) {
+        let _ = b.width(.Is(Some(320.0))).height(.Is(Some(320.0))).words(.Is("Hello loupe"))
+      })
+      liquid_loupe_node(page, fn() { on.get() }, fn() { pt.get() })
+    })
+    t.run_for(glass_test_settle_ms)
+    loupe_glass_check(t.drawn_glass().length() == 0, "dark=" + dark.to_string() + ": idle loupe must draw 0 glass")
+    loupe_glass_check(t.audit().length() == 0, "dark=" + dark.to_string() + ": idle loupe audit must be empty")
+
+    on.set(true)
+    pt.set(Some((180.0, 260.0)))
+    t.run_for(glass_test_settle_ms)
+    let mut found_glass = false
+    let mut found_sheen = false
+    for inst in t.drawn_instances() {
+      if inst[5] == 6.0 {
+        found_glass = true
+        loupe_glass_check((inst[2] - 115.0).abs() < 0.5, "dark=" + dark.to_string() + ": loupe width want 115, got " + inst[2].to_string())
+        loupe_glass_check((inst[3] - 85.0).abs() < 0.5, "dark=" + dark.to_string() + ": loupe height want 85, got " + inst[3].to_string())
+        loupe_glass_check((inst[4] - 42.5).abs() < 0.5, "dark=" + dark.to_string() + ": loupe radius want 42.5, got " + inst[4].to_string())
+        let cx = inst[0] + inst[2] / 2.0
+        let cy = inst[1] + inst[3] / 2.0
+        loupe_glass_check((cx - 180.0).abs() < 0.5, "dark=" + dark.to_string() + ": loupe cx want 180, got " + cx.to_string())
+        loupe_glass_check((cy - 185.0).abs() < 0.5, "dark=" + dark.to_string() + ": loupe cy want 185 (260-75), got " + cy.to_string())
+        loupe_glass_check((inst[7] - -80.0).abs() < 0.01, "dark=" + dark.to_string() + ": loupe slot7 want -80 (role 5, zoom 1.0), got " + inst[7].to_string())
+        loupe_glass_check(inst[11] < 0.001, "dark=" + dark.to_string() + ": loupe clear droplet tint alpha want 0, got " + inst[11].to_string())
+        loupe_glass_check((inst[22] - 0.04).abs() < 0.005, "dark=" + dark.to_string() + ": loupe chroma want 0.04, got " + inst[22].to_string())
+      } else if inst[5] == 0.0 && (inst[2] - 115.0).abs() < 0.5 && (inst[3] - 85.0).abs() < 0.5 &&
+      (inst[8] - 1.0).abs() < 0.01 && (inst[9] - 1.0).abs() < 0.01 && (inst[10] - 1.0).abs() < 0.01 &&
+      (inst[11] - (20.0 / 255.0)).abs() < 0.01 {
+        found_sheen = true
+      }
+    }
+    let expected_shadow_col = liquid_loupe_shadow_color()
+    let mut found_shadow = false
+    for s in t.drawn_shadows() {
+      if (s.2 - 115.0).abs() < 1.0 &&
+      (s.3 - 85.0).abs() < 1.0 &&
+      (s.5 - 9.0).abs() < 0.1 &&
+      s.6 == expected_shadow_col {
+        found_shadow = true
+      }
+    }
+    loupe_glass_check(found_glass, "dark=" + dark.to_string() + ": active loupe must draw role-5 liquid glass")
+    loupe_glass_check(found_sheen, "dark=" + dark.to_string() + ": active loupe must draw 8% white sheen (0xFFFFFF14)")
+    loupe_glass_check(found_shadow, "dark=" + dark.to_string() + ": active loupe must draw outer elevation shadow")
+    loupe_glass_check(t.audit().length() == 0, "dark=" + dark.to_string() + ": active loupe audit must be empty")
+
+    ui::set_glass_material(ui::GlassMaterial::Frosted)
+    t.draw()
+    loupe_glass_check(t.drawn_glass().length() == 0, "dark=" + dark.to_string() + ": frosted loupe must draw 0 liquid glass")
+    ui::set_glass_material(ui::GlassMaterial::Liquid)
+
+    on.set(false)
+    pt.set(Option::None)
+    t.run_for(glass_test_settle_ms)
+    loupe_glass_check(t.drawn_glass().length() == 0, "dark=" + dark.to_string() + ": released loupe must settle to 0 glass")
+    loupe_glass_check(t.audit().length() == 0, "dark=" + dark.to_string() + ": released loupe audit must be empty")
+    t.dispose()
+  }
+  set_dark(Option::None)
+}
+
+fn loupe_has_overlapping_liquid_glass(t : ui::Tester) -> Bool {
+  let gs = t.drawn_glass()
+  for i in 0..<gs.length() {
+    let a = gs[i]
+    if a.4 == 6 {
+      for j in (i + 1)..<gs.length() {
+        let b = gs[j]
+        if b.4 == 6 {
+          let ox0 = if a.0 > b.0 { a.0 } else { b.0 }
+          let oy0 = if a.1 > b.1 { a.1 } else { b.1 }
+          let ox1 = if a.0 + a.2 < b.0 + b.2 { a.0 + a.2 } else { b.0 + b.2 }
+          let oy1 = if a.1 + a.3 < b.1 + b.3 { a.1 + a.3 } else { b.1 + b.3 }
+          if ox1 - ox0 > 0.5 && oy1 - oy0 > 0.5 && (ox1 - ox0) * (oy1 - oy0) > 1.0 {
+            return true
+          }
+        }
+      }
+    }
+  }
+  false
+}
+
+test "liquid_loupe_node: immediate dismiss on field_menu_now prevents Glass::liquid overlap while preserving non-menu fade" {
+  let init_sel : Option[ui::DocSelection] = Option::None
+  let sel : signals::Signal[Option[ui::DocSelection]] = signals::signal(init_sel)
+  let texts_b0 = signals::signal("Alpha beta gamma delta epsilon")
+  let texts_b1 = signals::signal("Second paragraph for selection testing")
+  let model = ui::DocModel::new(
+    block_keys=fn() { ["b0", "b1"] },
+    block_text=fn(k) { if k == "b0" { texts_b0.get() } else { texts_b1.get() } },
+    selection=fn() { sel.get() },
+    on_select=fn(s) { sel.set(Some(s)) },
+    on_insert=fn(_s) { () },
+    on_delete=fn(_d) { () },
+    on_split=fn() { () },
+    on_paste=fn(_t, _h, _f) { () },
+  )
+  let ds = ui::DocSurface::new(model)
+  let manual_on = signals::signal(false)
+  let init_pt : Option[(Double, Double)] = Option::None
+  let manual_pt : signals::Signal[Option[(Double, Double)]] = signals::signal(init_pt)
+
+  let t = ui::Tester::tree(
+    fn(root : view::View) -> Unit {
+      ui::field_menu_bar(root) |> ignore
+      root.box(fn(shell : view::View) -> Unit {
+        shell.fill().clips(true).ground(0xFFFFFFFFL)
+        ui::scroll_box(
+          shell,
+          fn(content : view::View) -> Unit {
+            content.padding((16.0, 60.0, 16.0, 16.0))
+            content.box(fn(doc : view::View) -> Unit {
+              ui::doc_surface(doc, ds) |> ignore
+              doc.width(Some(350.0)).gap(12.0)
+              doc.box(fn(b : view::View) -> Unit { ui::doc_block(b, ds, "b0", fn() { texts_b0.get() }) |> ignore })
+              doc.box(fn(b : view::View) -> Unit { ui::doc_block(b, ds, "b1", fn() { texts_b1.get() }) |> ignore })
+            })
+          },
+          fill=true,
+        ) |> ignore
+      }) |> ignore
+      // Floating Liquid Glass edit bar positioned above the selection (where the loupe sat).
+      root.box(fn(bar_host : view::View) -> Unit {
+        bar_host
+        .over(true)
+        .over_all(true)
+        .points(false)
+        .presses(false)
+        |> ignore
+        bar_host.show(at_once=true, fn() { ui::field_menu_now() is Some(_) }, fn(at : view::View) -> Unit {
+          at
+          .over(true)
+          .offset(view::Live::By(fn() {
+            match ui::field_menu_now() {
+              Some(fm) => (fm.x, dmax(8.0, fm.y - 48.0))
+              Option::None => (0.0, 0.0)
+            }
+          }))
+          .width(Some(160.0))
+          .height(Some(38.0))
+          .radius(19.0)
+          .glass(Some(paint::Glass::liquid(blur=12.0, tint=0xFFFFFF88L, solid=0xFFFFFFFFL)))
+          |> ignore
+        })
+      }) |> ignore
+      // Loupe wired directly to finger_reads() (plus manual trigger for non-menu fade test).
+      liquid_loupe_node(
+        root,
+        fn() { ui::finger_reads() is Some(_) || manual_on.get() },
+        fn() {
+          match ui::finger_reads() {
+            Some(p) => Some(p)
+            Option::None => manual_pt.get()
+          }
+        },
+      )
+    },
+    w=390.0,
+    h=844.0,
+    pointing=ui::Pointing::Finger,
+  )
+  ui::feel_as(1)
+  t.draw()
+
+  // 1. Long-press word select -> drag -> loupe active with 1 Liquid Glass surface.
+  let (x0, y0, _, h0) = collections::opt_unwrap(ds.block_rect("b0"))
+  let lp_x = x0 + 24.0
+  let lp_y = y0 + h0 / 2.0
+  t.press_at(lp_x, lp_y)
+  for _ in 0..<35 {
+    t.frame(ms=16.0)
+  }
+  loupe_glass_check(ui::finger_reads() is Some(_), "finger_reads() active during long-press")
+  loupe_glass_check(t.drawn_glass().length() == 1, "active loupe draws exactly 1 liquid glass")
+  t.hold_move(lp_x + 40.0, lp_y)
+  for _ in 0..<6 {
+    t.frame(ms=16.0)
+  }
+
+  // 2. Release -> field_menu_now() opens immediately; loupe must dismiss on frame 0 with 0 overlap.
+  t.release(lp_x + 40.0, lp_y)
+  let fm = collections::opt_unwrap(ui::field_menu_now())
+  for f in 0..<8 {
+    if f > 0 {
+      t.frame(ms=16.0)
+    }
+    loupe_glass_check(!loupe_has_overlapping_liquid_glass(t), "release frame " + f.to_string() + ": zero overlapping Glass::liquid")
+    loupe_glass_check(t.drawn_glass().length() == 1, "release frame " + f.to_string() + ": only edit bar glass must be drawn")
+  }
+
+  // 3. Dismissing field_menu_now() must NOT cause a dismissed loupe to zombie-reappear.
+  ui::field_menu_dismiss()
+  for f in 0..<6 {
+    t.frame(ms=16.0)
+    loupe_glass_check(t.drawn_glass().length() == 0, "post-dismiss frame " + f.to_string() + ": loupe must stay dismissed")
+  }
+
+  // 4. Re-grabbing the end selection handle cleanly re-engages the loupe after immediate dismiss.
+  let (eh_x, eh_y) = (fm.x + fm.w, fm.y + fm.h + 5.0)
+  t.press_at(eh_x, eh_y)
+  t.frame(ms=16.0)
+  loupe_glass_check(ui::finger_reads() is Some(_), "re-grabbing end handle must activate finger_reads()")
+  loupe_glass_check(t.drawn_glass().length() == 1, "re-grabbing end handle re-engages loupe")
+  t.release(eh_x, eh_y)
+  loupe_glass_check(ui::field_menu_now() is Some(_), "re-release reopens field_menu_now()")
+  loupe_glass_check(!loupe_has_overlapping_liquid_glass(t), "re-release after handle drag has zero overlap")
+  loupe_glass_check(t.drawn_glass().length() == 1, "re-release draws only edit bar glass")
+  ui::field_menu_dismiss()
+  t.frame(ms=16.0)
+  loupe_glass_check(t.drawn_glass().length() == 0, "post re-dismiss draws 0 glass")
+
+  // 5. Non-menu release still preserves smooth SpringFollow2D fade-out (glass present on frame 1, settles to 0).
+  manual_on.set(true)
+  manual_pt.set(Some((180.0, 260.0)))
+  t.run_for(glass_test_settle_ms)
+  loupe_glass_check(t.drawn_glass().length() == 1, "manual loupe active")
+  manual_on.set(false)
+  manual_pt.set(Option::None)
+  t.frame(ms=16.0)
+  loupe_glass_check(t.drawn_glass().length() == 1, "non-menu release keeps smooth fade-out on frame 1")
+  t.run_for(glass_test_settle_ms)
+  loupe_glass_check(t.drawn_glass().length() == 0, "non-menu release settles cleanly to 0 glass")
+  t.dispose()
+}
+
+test "liquid_loupe_node: secondary window loupe keeps fade-out when primary window has field_menu_now open" {
+  // Multi-window isolation: a loupe mounted (including dynamically via `show` driven from
+  // the primary window) in a secondary window reads its own logical window's `WindowSlot`
+  // `field_menu_now()`, never cutting off its fade-out because the primary window has a menu open.
+  let init_sel : Option[ui::DocSelection] = Option::None
+  let sel : signals::Signal[Option[ui::DocSelection]] = signals::signal(init_sel)
+  let texts_b0 = signals::signal("Alpha beta gamma delta epsilon")
+  let model = ui::DocModel::new(
+    block_keys=fn() { ["b0"] },
+    block_text=fn(_) { texts_b0.get() },
+    selection=fn() { sel.get() },
+    on_select=fn(s) { sel.set(Some(s)) },
+    on_insert=fn(_s) { () },
+    on_delete=fn(_d) { () },
+    on_split=fn() { () },
+    on_paste=fn(_t, _h, _f) { () },
+  )
+  let ds = ui::DocSurface::new(model)
+  let t = ui::Tester::tree(
+    fn(root : view::View) -> Unit {
+      ui::field_menu_bar(root) |> ignore
+      root.box(fn(doc : view::View) -> Unit {
+        ui::doc_surface(doc, ds) |> ignore
+        doc.padding((16.0, 60.0, 16.0, 16.0)).width(Some(350.0))
+        doc.box(fn(b : view::View) -> Unit { ui::doc_block(b, ds, "b0", fn() { texts_b0.get() }) |> ignore })
+      }) |> ignore
+    },
+    w=390.0,
+    h=844.0,
+    pointing=ui::Pointing::Finger,
+    windows_beside=true,
+  )
+  let panel_active = signals::signal(true)
+  let mount = signals::signal(false)
+  ui::set_window_tree(fn(_ : Int, _ : String) -> (view::View) -> Unit {
+    fn(sec : view::View) {
+      sec.show(at_once=true, fn() { mount.get() }, fn(branch) {
+        liquid_loupe_node(branch, fn() { panel_active.get() }, fn() { Some((140.0, 250.0)) })
+      })
+    }
+  })
+  let panel = ui::window_open_here("panel")
+  ui::feel_as(1)
+  t.draw()
+
+  // Dynamically mount the secondary window's loupe branch from primary window context.
+  mount.set(true)
+  t.run_for(glass_test_settle_ms)
+
+  // Open field_menu_now() in primary window via long-press + release.
+  let (x0, y0, _, h0) = collections::opt_unwrap(ds.block_rect("b0"))
+  t.press_at(x0 + 24.0, y0 + h0 / 2.0)
+  for _ in 0..<35 {
+    t.frame(ms=16.0)
+  }
+  t.release(x0 + 24.0, y0 + h0 / 2.0)
+  loupe_glass_check(ui::field_menu_now() is Some(_), "primary window field menu must be open")
+  t.in_window(panel, fn() {
+    loupe_glass_check(ui::field_menu_now() is None && t.drawn_glass().length() == 1, "secondary loupe active with no local menu")
+  })
+
+  // Release secondary loupe from primary window context -> secondary window must keep its fade-out!
+  panel_active.set(false)
+  t.frame(ms=16.0)
+  t.in_window(panel, fn() {
+    loupe_glass_check(t.drawn_glass().length() == 1, "secondary loupe must keep fade-out frame despite primary window menu")
+  })
+  t.run_for(glass_test_settle_ms)
+  t.in_window(panel, fn() {
+    loupe_glass_check(t.drawn_glass().length() == 0, "secondary loupe settles cleanly to 0 glass")
+  })
+  t.dispose()
+}

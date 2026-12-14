@@ -1,0 +1,17 @@
+[package]
+name = "lg_pages"
+version = "0.1.0"
+
+license = "MIT AND Apache-2.0"
+[dependencies]
+text = { workspace = true }
+signals = { workspace = true }
+paint = { workspace = true }
+view = { workspace = true }
+headless = { workspace = true }
+motion = { workspace = true }
+ui = { workspace = true }
+lg = { workspace = true }
+code_field = { workspace = true }
+terminal = { workspace = true }
+textdiff = { workspace = true }

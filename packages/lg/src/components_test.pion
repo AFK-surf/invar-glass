@@ -1,0 +1,2199 @@
+// Comprehensive tests for the upgraded 34-component Liquid Glass library:
+// - Zero glass-on-glass invariant via `Tester::drawn_glass()`
+// - `MBUI_GLASS=solid` (`ui::set_glass_solid(Some(true))`) degradation in Light & Dark
+// - iOS 26/27 Collapsible Tabs, Search Morph, Liquid Merge, Liquid Morph overlays
+//   (Menu, Select, Popover, Tooltip, Sheet, ActionSheet), Controls, Inputs, Selection & Feedback.
+
+import "headless"
+import "paint"
+import "signals"
+import "ui"
+import "view"
+
+test "lg_glass_solid_degrades_cleanly_light_and_dark" {
+  let modes = [false, true]
+  for dark in modes {
+    ui::set_glass_solid(Some(true))
+    let toggle_on = signals::signal(true)
+    let slider_val = signals::signal(55.0)
+    let tab_idx = signals::signal(0)
+    let ctab_min = signals::signal(false)
+    let smorph_exp = signals::signal(true)
+    let search_field = ui::Field::new()
+    let t = lg_case(
+      fn(page : view::View) -> Unit {
+        page.box(fn(row : view::View) -> Unit {
+          row.row(view::Live::Is(true)).gap(view::Live::Is(12.0)).lines_up(view::Live::Is(Some(view::Along::Middle)))
+          liquid_button_node(row, fn() { "Primary" }, fn() -> Unit { () })
+          liquid_button_node(row, fn() { "Tinted" }, fn() -> Unit { () }, tint=0x0066CCFFL)
+          let _ = liquid_toggle_node(row, fn() { toggle_on.get() }, fn(v : Bool) -> Unit { toggle_on.set(v) }, fn() { "Wi-Fi" })
+        })
+        page.box(fn(s : view::View) -> Unit {
+          s.width(view::Live::Is(Some(320.0)))
+          let _ = liquid_slider_node(s, fn() { slider_val.get() }, fn(v : Double) -> Unit { slider_val.set(v) }, fn() { "Volume" })
+        })
+        page.box(fn(tabs_wrap : view::View) -> Unit {
+          tabs_wrap.width(view::Live::Is(Some(360.0)))
+          let _ = liquid_bottom_tabs_node(tabs_wrap, ["Home", "Explore", "Library"], fn() { tab_idx.get() }, fn(i : Int) -> Unit { tab_idx.set(i) }, label="Solid Tabs")
+        })
+        liquid_collapsible_tabs_node(
+          page,
+          ["Home", "Browse", "Radio"],
+          fn() { tab_idx.get() },
+          fn(i : Int) -> Unit { tab_idx.set(i) },
+          fn() { ctab_min.get() },
+          fn() -> Unit { ctab_min.set(false) },
+          fn() -> Unit { () },
+          label="Solid Collapsible Tabs",
+        )
+        liquid_search_morph_node(
+          page,
+          search_field,
+          fn() { smorph_exp.get() },
+          fn(v : Bool) -> Unit { smorph_exp.set(v) },
+          width=360.0,
+          placeholder="Search library",
+        )
+        let _ = liquid_merge_node(page, label=fn() { "Solid Merge" })
+      },
+      dark=dark,
+      w=900.0,
+      h=760.0,
+    )
+    t.run_shown(springs_out)
+    let liquid_count = count_liquid_glass(t)
+    ui::set_glass_solid(None)
+    debug_assert(liquid_count == 0, "glass_solid=true must emit zero Glass::liquid instances")
+    t.dispose()
+  }
+}
+
+test "lg_collapsible_tabs_expand_minimize_and_zero_nested_glass" {
+  ui::set_glass_solid(None)
+  let tab = signals::signal(0)
+  let minimized = signals::signal(false)
+  let actions = ui::ref_new(0)
+  let t = lg_case(
+    fn(page : view::View) -> Unit {
+      let _ = liquid_collapsible_tabs_node(
+        page,
+        ["Home", "Browse", "Radio"],
+        fn() { tab.get() },
+        fn(i : Int) -> Unit { tab.set(i) },
+        fn() { minimized.get() },
+        fn() -> Unit { minimized.set(false) },
+        fn() -> Unit { actions.v = actions.v + 1 },
+        label="iOS26 Tabs",
+      )
+    },
+    w=640.0,
+    h=320.0,
+  )
+  t.run_shown(springs_out)
+  assert_no_nested_glass(t, label="collapsible_tabs expanded")
+  let browse = require_drawn(t, "Browse", view::Role::Tab)
+  t.tap(browse.x + browse.w / 2.0, browse.y + browse.h / 2.0)
+  t.run_shown(springs_out)
+  debug_assert(tab.get() == 1, "tapping Browse selects tab 1")
+  minimized.set(true)
+  t.frame()
+  t.run_shown(springs_out)
+  assert_no_nested_glass(t, label="collapsible_tabs minimized")
+  let srch = require_drawn(t, "Search", view::Role::Button)
+  t.tap(srch.x + srch.w / 2.0, srch.y + srch.h / 2.0)
+  t.run_shown(springs_out)
+  debug_assert(actions.v == 1, "tapping Search orb triggers on_action")
+  let exp_btn = require_drawn(t, "Expand Browse", view::Role::Button)
+  t.tap(exp_btn.x + exp_btn.w / 2.0, exp_btn.y + exp_btn.h / 2.0)
+  t.run_shown(springs_out)
+  assert_no_nested_glass(t, label="collapsible_tabs re-expanded")
+  debug_assert(!minimized.get(), "tapping collapsed orb expands bar")
+  t.dispose()
+}
+
+test "lg_search_morph_orb_and_cancel_bud_zero_nested_glass" {
+  ui::set_glass_solid(None)
+  let field = ui::Field::new()
+  let expanded = signals::signal(false)
+  let t = lg_case(
+    fn(page : view::View) -> Unit {
+      let _ = liquid_search_morph_node(
+        page,
+        field,
+        fn() { expanded.get() },
+        fn(v : Bool) -> Unit { expanded.set(v) },
+        width=360.0,
+        placeholder="Search liquid glass",
+      )
+    },
+    w=640.0,
+    h=320.0,
+  )
+  t.run_shown(springs_out)
+  debug_assert(count_liquid_glass(t) == 1, "collapsed search morph renders strictly 1 glass orb")
+  assert_no_nested_glass(t, label="search_morph collapsed")
+  let orb = require_drawn(t, "Search", view::Role::Button)
+  t.tap(orb.x + orb.w / 2.0, orb.y + orb.h / 2.0)
+  t.run_shown(springs_out)
+  debug_assert(expanded.get(), "tapping search orb expands search bar")
+  debug_assert(count_liquid_glass(t) == 2, "expanded search morph renders 2 detached glass capsules")
+  assert_no_nested_glass(t, label="search_morph expanded")
+  let cancel = require_drawn(t, "Cancel Search", view::Role::Button)
+  t.tap(cancel.x + cancel.w / 2.0, cancel.y + cancel.h / 2.0)
+  t.run_shown(springs_out)
+  debug_assert(!expanded.get(), "tapping cancel orb collapses search bar")
+  debug_assert(count_liquid_glass(t) == 1, "re-collapsed search morph returns to 1 glass orb")
+  assert_no_nested_glass(t, label="search_morph re-collapsed")
+  t.dispose()
+}
+
+test "lg_liquid_merge_programmatic_split_and_fuse" {
+  ui::set_glass_solid(None)
+  let ctrl = LiquidMerge::new(separated=false)
+  let t = lg_case(
+    fn(page : view::View) -> Unit {
+      let _ = liquid_merge_node(page, controller=ctrl, label=fn() { "Merge Stage" })
+    },
+    w=640.0,
+    h=320.0,
+  )
+  t.run_shown(springs_out)
+  debug_assert(!ctrl.is_separated() && ctrl.is_bonded(), "LiquidMerge starts merged and bonded")
+  // Law 2 Exception 2: bonded capillary fusion pair intentionally overlaps (merge_merged_gap = -8.0).
+  debug_assert(count_liquid_glass(t) == 2, "LiquidMerge merged renders 2 bonded glass passes")
+  ctrl.set_separated(true, at=t.time())
+  t.run_shown(springs_out)
+  debug_assert(ctrl.is_separated() && !ctrl.is_bonded(), "set_separated(true) splits bond cleanly")
+  debug_assert(ctrl.merge_at(t.time()) == 0.0, "separated bond has merge == 0.0")
+  assert_no_nested_glass(t, label="liquid_merge separated")
+  ctrl.set_separated(false, at=t.time())
+  t.run_shown(springs_out)
+  debug_assert(!ctrl.is_separated() && ctrl.is_bonded(), "set_separated(false) re-fuses bond")
+  t.dispose()
+}
+
+test "lg_controls_inputs_and_selection_components" {
+  ui::set_glass_solid(None)
+  let icon_clicks = ui::ref_new(0)
+  let seg = signals::signal(0)
+  let checked = signals::signal(false)
+  let radio = signals::signal(0)
+  let step_v = signals::signal(5)
+  let chip_sel = signals::signal(false)
+  let fld = ui::Field::new(text="hello")
+  let t = lg_case(
+    fn(page : view::View) -> Unit {
+      page.box(fn(row : view::View) -> Unit {
+        row.row(view::Live::Is(true)).gap(view::Live::Is(12.0))
+        liquid_icon_button_node(
+          row,
+          fn() { "Star" },
+          fn(c : view::View, ink : () -> Int64) -> Unit { flight_icon(c, 18.0, ink) },
+          fn() -> Unit { icon_clicks.v = icon_clicks.v + 1 },
+        )
+        liquid_button_group_node(
+          row,
+          fn() {
+            [
+              LiquidGroupAction::new(label=fn() { "A1" }, icon=fn(c, ink) { flight_icon(c, 16.0, ink) }, press=fn() { () }),
+              LiquidGroupAction::new(label=fn() { "A2" }, icon=fn(c, ink) { flight_icon(c, 16.0, ink) }, press=fn() { () }),
+            ]
+          },
+        )
+        liquid_badge_node(row, fn() { "Active" }, tone=LiquidTone::Success, dot=true)
+        let _ = liquid_count_badge_node(row, fn() { 12 }, tone=LiquidTone::Danger)
+      })
+      liquid_segmented_node(page, fn() { ["Day", "Week", "Month"] }, fn() { seg.get() }, fn(i : Int) -> Unit { seg.set(i) }, width=300.0)
+      liquid_text_field_node(page, fld, label=fn() { "Name" }, clearable=true)
+      liquid_checkbox_node(page, fn() { checked.get() }, fn(v : Bool) -> Unit { checked.set(v) }, fn() { "Agree" })
+      liquid_radio_group_node(page, fn() { ["One", "Two"] }, fn() { radio.get() }, fn(i : Int) -> Unit { radio.set(i) }, horizontal=true)
+      liquid_stepper_node(page, fn() { step_v.get() }, fn(v : Int) -> Unit { step_v.set(v) }, min=0, max=10, label=fn() { "Qty" })
+      let _ = liquid_chip_node(page, fn() { "Swift" }, fn() -> Unit { chip_sel.set(!chip_sel.get()) }, selected=fn() { chip_sel.get() })
+    },
+    w=800.0,
+    h=700.0,
+  )
+  t.run_shown(springs_out)
+  assert_no_nested_glass(t, label="controls & selection")
+  t.tap_by_name("Star")
+  t.tap_by_name("Agree")
+  t.tap_by_name("Increase Qty")
+  t.tap_by_name("Swift")
+  t.run_shown(springs_out)
+  debug_assert(icon_clicks.v == 1, "icon button press increments count")
+  debug_assert(checked.get(), "checkbox toggles to checked")
+  debug_assert(step_v.get() == 6, "stepper increments value to 6")
+  debug_assert(chip_sel.get(), "chip toggles selected state")
+  t.dispose()
+}
+
+test "lg_feedback_nav_toast_progress_disclosure_list_zero_nested_glass" {
+  ui::set_glass_solid(None)
+  let toast_on = signals::signal(true)
+  let disc_open = signals::signal(false)
+  let t = lg_case(
+    fn(page : view::View) -> Unit {
+      liquid_nav_bar_node(page, fn() { "Settings" }, subtitle=fn() { "iOS 27" })
+      liquid_toast_node(page, fn() { toast_on.get() }, fn() { "Saved" }, status=LiquidStatus::Success)
+      liquid_progress_bar_node(page, fn() { Some(0.6) }, label=fn() { "Upload" }, show_value=true)
+      liquid_progress_ring_node(page, fn() { Some(0.75) })
+      liquid_disclosure_node(
+        page,
+        fn() { "Advanced" },
+        fn() { disc_open.get() },
+        fn(v : Bool) -> Unit { disc_open.set(v) },
+        fn(b : view::View) -> Unit {
+          let _ = b.box(fn(w : view::View) -> Unit { let _ = w.words(view::Live::Is("Hidden details"), look=words_at(14.0)) })
+        },
+      )
+      let _ = liquid_list_node(
+        page,
+        fn() { [LiquidListRow::new(title="Wi-Fi", value="Office", chevron=true)] },
+        header=fn() { "Network" },
+      )
+    },
+    w=800.0,
+    h=700.0,
+  )
+  t.run_shown(springs_out)
+  assert_no_nested_glass(t, label="feedback components at rest")
+  t.dispose()
+}
+
+test "lg_menu_open_select_and_zero_nested_glass" {
+  ui::set_glass_solid(None)
+  let menu_open = signals::signal(false)
+  let picked = ui::ref_new("")
+  let t = lg_case(
+    fn(page : view::View) -> Unit {
+      let _ = liquid_menu_node(
+        page,
+        page,
+        fn() { menu_open.get() },
+        fn(v : Bool) -> Unit { menu_open.set(v) },
+        fn() { "Actions" },
+        fn(tr : view::View, _d : headless::Disclosure) -> Unit {
+          tr.width(view::Live::Is(Some(100.0))).height(view::Live::Is(Some(40.0)))
+          let _ = tr.box(fn(w : view::View) -> Unit { let _ = w.words(view::Live::Is("Actions"), look=words_at(15.0)) })
+        },
+        fn() {
+          [
+            LiquidMenuEntry::item(label="Rename", on_select=fn() -> Unit { picked.v = "rename" }),
+            LiquidMenuEntry::separator(),
+            LiquidMenuEntry::item(label="Delete", destructive=true, on_select=fn() -> Unit { picked.v = "delete" }),
+          ]
+        },
+      )
+    },
+    w=600.0,
+    h=500.0,
+  )
+  t.run_shown(springs_out)
+  assert_no_nested_glass(t, label="menu closed")
+  t.tap_by_name("Actions")
+  t.run_shown(springs_out)
+  debug_assert(menu_open.get(), "menu opens on trigger press")
+  assert_no_nested_glass(t, label="menu open")
+  t.tap_by_name("Rename")
+  t.run_shown(springs_out)
+  debug_assert(picked.v == "rename" && !menu_open.get(), "picking menu item invokes callback and closes menu")
+  t.dispose()
+}
+
+test "lg_popover_open_and_zero_nested_glass" {
+  ui::set_glass_solid(None)
+  let pop_open = signals::signal(false)
+  let t = lg_case(
+    fn(page : view::View) -> Unit {
+      let _ = liquid_popover_node(
+        page,
+        page,
+        fn() { pop_open.get() },
+        fn(v : Bool) -> Unit { pop_open.set(v) },
+        fn() { "Info" },
+        fn(tr : view::View, _d : headless::Disclosure) -> Unit {
+          tr.width(view::Live::Is(Some(80.0))).height(view::Live::Is(Some(40.0)))
+          let _ = tr.box(fn(w : view::View) -> Unit { let _ = w.words(view::Live::Is("Info"), look=words_at(15.0)) })
+        },
+        fn() { "Details" },
+        fn(c : view::View) -> Unit {
+          let _ = c.box(fn(w : view::View) -> Unit { let _ = w.words(view::Live::Is("Popover body"), look=words_at(14.0)) })
+        },
+      )
+    },
+    w=600.0,
+    h=500.0,
+  )
+  t.run_shown(springs_out)
+  t.tap_by_name("Info")
+  t.run_shown(springs_out)
+  debug_assert(pop_open.get(), "popover opens on trigger press")
+  assert_no_nested_glass(t, label="popover open")
+  t.dispose()
+}
+
+test "lg_sheet_open_escape_and_zero_nested_glass" {
+  ui::set_glass_solid(None)
+  let sheet_open = signals::signal(false)
+  let t = lg_case(
+    fn(page : view::View) -> Unit {
+      let _ = liquid_sheet_node(
+        page,
+        fn() { sheet_open.get() },
+        fn() -> Unit { sheet_open.set(false) },
+        fn() { "Share" },
+        fn(b : view::View) -> Unit {
+          let _ = b.box(fn(w : view::View) -> Unit { let _ = w.words(view::Live::Is("Sheet content"), look=words_at(15.0)) })
+        },
+      )
+    },
+    w=800.0,
+    h=700.0,
+  )
+  t.run_shown(springs_out)
+  sheet_open.set(true)
+  t.frame()
+  t.run_shown(springs_out)
+  debug_assert(t.drawn_by_name("Share", role=view::Role::Dialog).is_some(), "sheet opens as modal dialog")
+  assert_no_nested_glass(t, label="sheet open")
+  t.key(ui::key_escape)
+  t.run_shown(springs_out)
+  debug_assert(!sheet_open.get(), "Escape closes sheet")
+  t.dispose()
+}
+
+fn assert_clean_tester(t : ui::Tester, label : String) -> Unit {
+  let uf = t.unasked_faults()
+  let af = t.a11y_faults()
+  debug_assert(uf.length() == 0, "unasked faults in \{label}: \{uf.length()}")
+  debug_assert(af.length() == 0, "a11y faults in \{label}: \{af.length()}")
+}
+
+test "lg_button_compact_ghost_and_active" {
+  let modes = [false, true]
+  for dark in modes {
+    ui::set_glass_solid(None)
+    let is_active = signals::signal(false)
+    let clicks = ui::ref_new(0)
+    let t = lg_case(
+      fn(page : view::View) -> Unit {
+        let _ = page.box(fn(row : view::View) -> Unit {
+          row.row(view::Live::Is(true)).gap(view::Live::Is(12.0)).lines_up(view::Live::Is(Some(view::Along::Middle)))
+          liquid_button_node(row, fn() { "Default" }, fn() -> Unit { clicks.v = clicks.v + 1 })
+          let _ = liquid_button_node(
+            row,
+            fn() { "Compact" },
+            fn() -> Unit {
+              is_active.set(!is_active.get())
+              clicks.v = clicks.v + 1
+            },
+            flat=true,
+            ghost=true,
+            height=32.0,
+            pad_x=10.0,
+            active=fn() { is_active.get() },
+          )
+        })
+      },
+      dark=dark,
+      w=640.0,
+      h=320.0,
+    )
+    t.set_a11y(true)
+    t.run_shown(springs_out)
+    assert_no_nested_glass(t, label="button compact ghost rest")
+    let def_btn = require_drawn(t, "Default", view::Role::Button)
+    let cmp_btn = require_drawn(t, "Compact", view::Role::Button)
+    let def_pill = require_button_pill(t, def_btn)
+    debug_assert((def_btn.h - 36.0).abs() < 0.01 && (cmp_btn.h - 36.0).abs() < 0.01, "buttons reach 36pt hit height")
+    debug_assert((def_pill.h - 36.0).abs() < 0.01, "default button visual capsule uses 36pt height")
+    t.tap_by_name("Compact")
+    t.run_shown(springs_out)
+    debug_assert(is_active.get() && clicks.v == 1, "ghost button toggles active state on press")
+    let cmp_active = require_drawn(t, "Compact", view::Role::Button)
+    let cmp_pill = require_button_pill(t, cmp_active)
+    debug_assert((cmp_pill.h - 32.0).abs() < 0.01, "compact button visual capsule uses height=32")
+    assert_no_nested_glass(t, label="button compact ghost active")
+    assert_clean_tester(t, "button compact ghost")
+    t.dispose()
+  }
+}
+
+test "lg_toolbar_custom_spacing_divider_and_ghost_buttons" {
+  let modes = [false, true]
+  for dark in modes {
+    ui::set_glass_solid(None)
+    let tool = signals::signal(0)
+    let t = lg_case(
+      fn(page : view::View) -> Unit {
+        let _ = liquid_toolbar_node(
+          page,
+          fn(bar : view::View) -> Unit {
+            liquid_button_node(
+              bar,
+              fn() { "Select" },
+              fn() -> Unit { tool.set(0) },
+              flat=true,
+              ghost=true,
+              height=32.0,
+              pad_x=10.0,
+              active=fn() { tool.get() == 0 },
+            )
+            liquid_button_node(
+              bar,
+              fn() { "Pen" },
+              fn() -> Unit { tool.set(1) },
+              flat=true,
+              ghost=true,
+              height=32.0,
+              pad_x=10.0,
+              active=fn() { tool.get() == 1 },
+            )
+            liquid_toolbar_divider(bar, height=18.0)
+            let _ = liquid_button_node(
+              bar,
+              fn() { "Note" },
+              fn() -> Unit { tool.set(2) },
+              flat=true,
+              ghost=true,
+              height=32.0,
+              pad_x=10.0,
+              active=fn() { tool.get() == 2 },
+            )
+          },
+          height=40.0,
+          pad_x=4.0,
+          gap=4.0,
+        )
+      },
+      dark=dark,
+      w=640.0,
+      h=320.0,
+    )
+    t.set_a11y(true)
+    t.run_shown(springs_out)
+    assert_no_nested_glass(t, label="toolbar ghost buttons")
+    debug_assert(count_liquid_glass(t) == 1, "toolbar with ghost buttons must have strictly 1 Glass::liquid")
+    t.tap_by_name("Pen")
+    t.run_shown(springs_out)
+    debug_assert(tool.get() == 1, "clicking Pen updates active tool")
+    debug_assert(count_liquid_glass(t) == 1, "active ghost button still uses zero nested glass")
+    assert_clean_tester(t, "toolbar ghost buttons")
+    t.dispose()
+  }
+}
+
+test "lg_panel_adaptive_height_role_and_solid_degrade" {
+  let modes = [false, true]
+  for dark in modes {
+    ui::set_glass_solid(None)
+    let t = lg_case(
+      fn(page : view::View) -> Unit {
+        let _ = liquid_panel_node(
+          page,
+          fn(p : view::View) -> Unit {
+            let _ = p.box(fn(w : view::View) -> Unit {
+              let _ = w.words(view::Live::Is("Inspector Body"), look=words_at(14.0)).ink(view::Live::By(fn() { colors().content }))
+            })
+          },
+          gap=8.0,
+          floating=true,
+          label=fn() { "Inspector" },
+        )
+      },
+      dark=dark,
+      w=640.0,
+      h=320.0,
+    )
+    t.set_a11y(true)
+    t.run_shown(springs_out)
+    let pnl = require_drawn(t, "Inspector", view::Role::Group)
+    debug_assert(pnl.h > 30.0 && pnl.h < 120.0, "panel height adapts to content")
+    debug_assert(count_liquid_glass(t) == 1, "liquid_panel_node emits 1 Glass::liquid")
+    assert_no_nested_glass(t, label="liquid_panel_node")
+    assert_clean_tester(t, "liquid_panel_node")
+    t.dispose()
+
+    ui::set_glass_solid(Some(true))
+    let ts = lg_case(
+      fn(page : view::View) -> Unit {
+        let _ = liquid_panel_node(
+          page,
+          fn(p : view::View) -> Unit {
+            let _ = p.box(fn(w : view::View) -> Unit {
+              let _ = w.words(view::Live::Is("Solid Panel"), look=words_at(14.0)).ink(view::Live::By(fn() { colors().content }))
+            })
+          },
+          floating=true,
+          label=fn() { "SolidInspector" },
+        )
+      },
+      dark=dark,
+      w=640.0,
+      h=320.0,
+    )
+    ts.run_shown(springs_out)
+    let lc = count_liquid_glass(ts)
+    ui::set_glass_solid(None)
+    debug_assert(lc == 0, "liquid_panel_node degrades cleanly when glass_solid=true")
+    ts.dispose()
+  }
+}
+
+test "lg_menu_panel_header_dynamic_filter_and_escape" {
+  let modes = [false, true]
+  for dark in modes {
+    ui::set_glass_solid(None)
+    let query = signals::signal("")
+    let hdr = signals::signal("Commands")
+    let closed = ui::ref_new(0)
+    let picked = ui::ref_new("")
+    let checked = signals::signal(false)
+    let t = lg_case(
+      fn(page : view::View) -> Unit {
+        liquid_button_node(
+          page,
+          fn() { "Filter" },
+          fn() -> Unit {
+            query.set("code")
+            hdr.set("")
+          },
+          flat=true,
+          ghost=true,
+          height=32.0,
+          pad_x=10.0,
+        )
+        let _ = liquid_menu_panel_node(
+          page,
+          fn() {
+            let q = query.get()
+            if q == "code" {
+              [
+                LiquidMenuEntry::item(label="Code Block", shortcut="/code", on_select=fn() -> Unit { picked.v = "code" }),
+              ]
+            } else {
+              [
+                LiquidMenuEntry::item(label="Heading", shortcut="/h1", on_select=fn() -> Unit { picked.v = "h1" }),
+                LiquidMenuEntry::item(label="Code Block", shortcut="/code", on_select=fn() -> Unit { picked.v = "code" }),
+                LiquidMenuEntry::separator(),
+                LiquidMenuEntry::check(label="Word Wrap", checked=fn() { checked.get() }, on_toggle=fn() -> Unit { checked.set(!checked.get()) }),
+              ]
+            }
+          },
+          fn() -> Unit { closed.v = closed.v + 1 },
+          header=fn() { hdr.get() },
+          menu_label=fn() { "Slash Menu" },
+        )
+      },
+      dark=dark,
+      w=640.0,
+      h=480.0,
+    )
+    t.set_a11y(true)
+    t.run_shown(springs_out)
+    assert_no_nested_glass(t, label="menu_panel initial")
+    t.tap_by_name("Word Wrap")
+    t.run_shown(springs_out)
+    debug_assert(checked.get() && closed.v == 0, "check item toggles without closing panel")
+    t.tap_by_name("Filter")
+    t.run_shown(springs_out)
+    debug_assert(t.drawn_by_name("Heading", role=view::Role::MenuItem).is_none(), "filtered-out item disappears reactively")
+    t.tap_by_name("Code Block")
+    t.run_shown(springs_out)
+    debug_assert(picked.v == "code" && closed.v == 1, "selecting filtered item calls on_close and on_select")
+    t.key(ui::key_escape)
+    t.run_shown(springs_out)
+    debug_assert(closed.v == 2, "Escape triggers on_close on liquid_menu_panel_node")
+    assert_clean_tester(t, "menu_panel")
+    t.dispose()
+  }
+}
+
+test "lg_menu_button_circle_and_capsule_morph" {
+  let modes = [false, true]
+  for dark in modes {
+    ui::set_glass_solid(None)
+    let open_circle = signals::signal(false)
+    let open_cap = signals::signal(false)
+    let picked = ui::ref_new("")
+    let t = lg_case(
+      fn(page : view::View) -> Unit {
+        let _ = page.box(fn(row : view::View) -> Unit {
+          row.row(view::Live::Is(true)).gap(view::Live::Is(16.0)).lines_up(view::Live::Is(Some(view::Along::Middle)))
+          liquid_menu_button_node(
+            row,
+            page,
+            fn() { open_circle.get() },
+            fn(v : Bool) -> Unit { open_circle.set(v) },
+            fn() { "More" },
+            fn() {
+              [
+                LiquidMenuEntry::item(label="Duplicate", on_select=fn() -> Unit { picked.v = "dup" }),
+                LiquidMenuEntry::item(label="Archive", on_select=fn() -> Unit { picked.v = "arc" }),
+              ]
+            },
+            icon=fn(c : view::View, ink : () -> Int64) -> Unit { flight_icon(c, 18.0, ink) },
+            show_label=false,
+            height=40.0,
+          )
+          let _ = liquid_menu_button_node(
+            row,
+            page,
+            fn() { open_cap.get() },
+            fn(v : Bool) -> Unit { open_cap.set(v) },
+            fn() { "Insert" },
+            fn() {
+              [
+                LiquidMenuEntry::item(label="Sticky Note", on_select=fn() -> Unit { picked.v = "note" }),
+                LiquidMenuEntry::item(label="Frame", on_select=fn() -> Unit { picked.v = "frame" }),
+              ]
+            },
+            icon=fn(c : view::View, ink : () -> Int64) -> Unit { flight_icon(c, 16.0, ink) },
+            show_label=true,
+            height=36.0,
+            pad_x=12.0,
+          )
+        })
+      },
+      dark=dark,
+      w=640.0,
+      h=420.0,
+    )
+    t.set_a11y(true)
+    t.run_shown(springs_out)
+    let circ = require_drawn(t, "More", view::Role::Button)
+    debug_assert((circ.w - 40.0).abs() < 0.01 && (circ.h - 40.0).abs() < 0.01, "circle menu button is height x height")
+    assert_no_nested_glass(t, label="menu_button closed")
+    t.tap_by_name("More")
+    t.run_shown(springs_out)
+    debug_assert(open_circle.get(), "circle menu button opens menu")
+    assert_no_nested_glass(t, label="menu_button circle open")
+    t.tap_by_name("Duplicate")
+    t.run_shown(springs_out)
+    debug_assert(picked.v == "dup" && !open_circle.get(), "selecting circle menu item runs callback and closes")
+    t.tap_by_name("Insert")
+    t.run_shown(springs_out)
+    debug_assert(open_cap.get(), "capsule menu button opens menu")
+    assert_no_nested_glass(t, label="menu_button capsule open")
+    t.tap_by_name("Frame")
+    t.run_shown(springs_out)
+    debug_assert(picked.v == "frame" && !open_cap.get(), "selecting capsule menu item runs callback and closes")
+    assert_clean_tester(t, "menu_button")
+    t.dispose()
+  }
+}
+
+test "lg_checkbox_empty_label_exact_width_and_aria" {
+  let modes = [false, true]
+  for dark in modes {
+    ui::set_glass_solid(None)
+    let done = signals::signal(false)
+    let t = lg_case(
+      fn(page : view::View) -> Unit {
+        let _ = liquid_checkbox_node(
+          page,
+          fn() { done.get() },
+          fn(v : Bool) -> Unit { done.set(v) },
+          fn() { "" },
+          aria_label=fn() { "Toggle task" },
+        )
+      },
+      dark=dark,
+      w=480.0,
+      h=240.0,
+    )
+    t.set_a11y(true)
+    t.run_shown(springs_out)
+    let cb = require_drawn(t, "Toggle task", view::Role::Checkbox)
+    debug_assert((cb.w - ctrl_check_size).abs() < 0.01, "empty-label checkbox width equals ctrl_check_size (18.0), got \{cb.w}")
+    t.tap_by_name("Toggle task")
+    t.run_shown(springs_out)
+    debug_assert(done.get(), "empty-label checkbox toggles via aria_label")
+    assert_clean_tester(t, "checkbox empty label")
+    t.dispose()
+  }
+}
+
+test "lg_audit_glass_positive_single_layer_island" {
+  ui::set_glass_solid(None)
+  let t = lg_case(
+    fn(page : view::View) -> Unit {
+      liquid_toolbar_node(
+        page,
+        fn(bar : view::View) -> Unit {
+          liquid_button_node(bar, fn() { "Alpha" }, fn() -> Unit { () }, flat=true, ghost=true, height=32.0, pad_x=10.0)
+          liquid_toolbar_divider(bar, height=18.0)
+          let _ = liquid_button_node(bar, fn() { "Beta" }, fn() -> Unit { () }, flat=true, ghost=true, height=32.0, pad_x=10.0)
+        },
+        height=40.0,
+        pad_x=8.0,
+        gap=4.0,
+      )
+      let _ = liquid_button_node(page, fn() { "Solo" }, fn() -> Unit { () })
+    },
+    w=640.0,
+    h=320.0,
+  )
+  t.run_shown(springs_out)
+  debug_assert(count_liquid_glass(t) == 2, "expected 2 single-layer liquid glass islands")
+  let faults = audit_glass(t, label="positive_single_layer")
+  debug_assert(faults.length() == 0, "single-layer glass islands must pass audit_glass with 0 faults")
+  assert_no_nested_glass(t, label="positive_single_layer")
+  t.dispose()
+}
+
+test "lg_audit_glass_negative_detects_nested_glass" {
+  ui::set_glass_solid(None)
+  let t = lg_case(
+    fn(page : view::View) -> Unit {
+      let _ = page.box(fn(outer : view::View) -> Unit {
+        outer
+        .width(view::Live::Is(Some(240.0)))
+        .height(view::Live::Is(Some(120.0)))
+        .padding(view::Live::Is((16.0, 16.0, 16.0, 16.0)))
+        .radius(view::Live::Is(r_overlay))
+        .glass(view::Live::By(fn() { Some(lg_panel_glass(is_dark_in(outer))) }))
+        let _ = outer.box(fn(inner : view::View) -> Unit {
+          let _ = inner
+          .width(view::Live::Is(Some(120.0)))
+          .height(view::Live::Is(Some(48.0)))
+          .radius(view::Live::Is(12.0))
+          .glass(view::Live::By(fn() { Some(lg_capsule_glass(is_dark_in(inner))) }))
+        })
+      })
+    },
+    w=640.0,
+    h=320.0,
+  )
+  t.run_shown(springs_out)
+  debug_assert(count_liquid_glass(t) == 2, "nested fixture emits 2 liquid glass passes")
+  let faults = audit_glass(t, label="negative_nested_glass")
+  debug_assert(faults.length() > 0, "audit_glass must detect nested Glass::liquid rectangles")
+  t.dispose()
+}
+
+test "lg_button_neutral_active_no_blue_fill" {
+  let modes = [false, true]
+  for dark in modes {
+    ui::set_glass_solid(None)
+    let t = lg_case(
+      fn(page : view::View) -> Unit {
+        let _ = liquid_toolbar_node(
+          page,
+          fn(bar : view::View) -> Unit {
+            liquid_button_node(
+              bar,
+              fn() { "Bold" },
+              fn() -> Unit { () },
+              flat=true,
+              ghost=true,
+              height=32.0,
+              pad_x=10.0,
+              active=fn() { true },
+              neutral_active=true,
+            )
+            let _ = liquid_button_node(
+              bar,
+              fn() { "Accent" },
+              fn() -> Unit { () },
+              flat=true,
+              ghost=true,
+              height=32.0,
+              pad_x=10.0,
+              active=fn() { true },
+            )
+          },
+          // (32pt buttons, 3pt in all round: concentric with the bar's capsule)
+          height=38.0,
+        )
+      },
+      dark=dark,
+      w=640.0,
+      h=320.0,
+    )
+    t.run_shown(springs_out)
+    let bold_btn = require_drawn(t, "Bold", view::Role::Button)
+    let accent_btn = require_drawn(t, "Accent", view::Role::Button)
+    let bold_pill = require_button_pill(t, bold_btn)
+    let accent_pill = require_button_pill(t, accent_btn)
+    let expected_neutral = if dark { 0xFFFFFF22L } else { 0x00000016L }
+    debug_assert(bold_pill.ground == expected_neutral, "neutral_active=true must use neutral translucent fill, not blue")
+    debug_assert(bold_pill.ground != ctrl_chip_selected_tint(dark), "neutral_active=true must not use ctrl_chip_selected_tint()")
+    debug_assert(accent_pill.ground == ctrl_chip_selected_tint(dark), "neutral_active=false keeps accent active fill")
+    assert_no_nested_glass(t, label="button neutral_active")
+    t.dispose()
+  }
+}
+
+// A capsule `r` round in a corner `big_r` round, `pad` in: concentric at least, no rounder than the corner (R4).
+fn capsule_follows(big_r : Double, pad : Double, r : Double) -> Bool {
+  r >= big_r - pad - 0.01 && r <= big_r + 0.01
+}
+
+test "lg_concentric_corner_ladder_and_sizing_invariants" {
+  // Calibrated desktop & mobile sizing invariants
+  debug_assert((button_h - 32.0).abs() < 0.01, "button_h must be 32.0: every standard control is 32pt, a 16 capsule")
+  debug_assert((button_px - 12.0).abs() < 0.01, "button_px must be 12.0")
+  debug_assert((toggle_w - 63.0).abs() < 0.01 && (toggle_h - 28.0).abs() < 0.01, "toggle must be 63x28")
+  debug_assert((toggle_w - 2.0 * toggle_pad - thumb_w - toggle_drag).abs() < 0.01, "toggle_drag must reach exact edge")
+  debug_assert((tabs_h - 60.0).abs() < 0.01 && (tab_lens_h - 52.0).abs() < 0.01, "bottom tabs must be 60/52")
+  debug_assert((ctrl_btn_sm - 26.0).abs() < 0.01 && (ctrl_btn_md - 30.0).abs() < 0.01 && (ctrl_btn_lg - 36.0).abs() < 0.01, "icon button sizes 26/30/36")
+  debug_assert((ctrl_input_h - 32.0).abs() < 0.01 && (ctrl_input_r - 16.0).abs() < 0.01, "input must be 32pt r=16")
+  debug_assert((ovl_select_h - 32.0).abs() < 0.01 && (ovl_select_radius - 16.0).abs() < 0.01, "select must be 32pt r=16")
+  debug_assert((ovl_menu_item_h - 32.0).abs() < 0.01, "menu item min height must be 32pt")
+
+  // Exact concentric corner ladder: R_outer - pad == R_inner
+  debug_assert(((toggle_h / 2.0 - toggle_pad) - thumb_h / 2.0).abs() < 0.01, "Toggle concentric: 13 - 2 == 11")
+  debug_assert(((tabs_h / 2.0 - tabs_pad) - tab_lens_h / 2.0).abs() < 0.01, "BottomTabs concentric: 30 - 4 == 26")
+  debug_assert(((tile_size / 2.0 - (tile_size - tile_inner) / 2.0) - tile_inner / 2.0).abs() < 0.01, "ControlTile concentric: 23 - 5 == 18")
+  debug_assert(((32.0 / 2.0 - ctrl_seg_pad) - (32.0 - 2.0 * ctrl_seg_pad) / 2.0).abs() < 0.01, "SegmentedControl concentric: 16 - 2.5 == 13.5")
+  debug_assert(((38.0 / 2.0 - ovl_toolbar_px) - button_h / 2.0).abs() < 0.01, "Toolbar concentric: 19 - 3 == 16")
+  debug_assert(((ctrl_input_r - 7.0) - ctrl_clear_size / 2.0).abs() < 0.01, "TextField clear concentric: 16 - 7 == 9")
+  debug_assert(((36.0 / 2.0 - 2.0) - button_h / 2.0).abs() < 0.01, "BarPillGroup concentric: 18 - 2 == 16")
+  debug_assert(((ovl_menu_radius - ovl_menu_pad) - ovl_menu_item_h / 2.0).abs() < 0.01, "Menu concentric: 20 - 4 == 16 == 32 / 2")
+  debug_assert(capsule_follows(ovl_sheet_radius, ovl_sheet_hdr_pr, ovl_close_btn_size / 2.0), "Sheet close: 28 - 12 == 16")
+  debug_assert(
+    capsule_follows(ovl_sheet_compact_r(), ovl_sheet_compact_hdr_pad, ovl_sheet_compact_btn_size / 2.0),
+    "Compact sheet close: R - 16 <= 22 <= R",
+  )
+  debug_assert(capsule_follows(ovl_sheet_radius, ovl_sheet_footer_pad, button_h / 2.0), "Sheet footer button: 28 - 12 == 16")
+  debug_assert(capsule_follows(ovl_drawer_radius, ovl_drawer_pad, button_h / 2.0), "Drawer button: 28 - 12 == 16")
+  debug_assert(capsule_follows(dialog_radius, dialog_btn_inset, button_h / 2.0), "Dialog button: 28 - 12 == 16")
+  debug_assert(((ovl_action_radius - ovl_action_pad) - ovl_action_item_h / 2.0).abs() < 0.01, "ActionSheet concentric: 28 - 8 == 20 == 40 / 2")
+  debug_assert(((ovl_toast_radius - ovl_toast_pr) - ovl_toast_action_h / 2.0).abs() < 0.01, "Toast concentric: 20 - 6 == 14")
+  debug_assert(ovl_list_pad == 0.0 && (ovl_list_radius - ovl_list_row_min_h / 2.0).abs() < 0.01, "List: a card 20, rows edge to edge, a one-row group a 40pt capsule")
+  debug_assert(capsule_follows(ovl_disc_radius, ovl_disc_pad, (ovl_disc_hdr_py * 2.0 + ovl_list_first_line_h) / 2.0), "Disclosure header: 20 - 4 <= 19.8 <= 20")
+  debug_assert(corner_ladder == [r_overlay, r_card, r_block], "the ladder is the three container corners 28 / 20 / 12")
+  debug_assert(((ctrl_chip_r - ctrl_chip_pad_rm) - ctrl_chip_rm_size / 2.0).abs() < 0.01, "Chip remove concentric: 16 - 5 == 11")
+}
+
+test "lg_inputs_floating_glass_zero_resting_edge" {
+  let modes = [false, true]
+  for dark in modes {
+    ui::set_glass_solid(None)
+    let f1 = ui::Field::new()
+    let f2 = ui::Field::new()
+    let f3 = ui::Field::new()
+    let t = lg_case(
+      fn(page : view::View) -> Unit {
+        liquid_text_field_node(page, f1, placeholder="Field")
+        liquid_search_bar_node(page, f2, placeholder="Floating Search")
+        let _ = liquid_search_bar_node(page, f3, placeholder="Flat Search", flat=true)
+      },
+      dark=dark,
+      w=640.0,
+      h=320.0,
+    )
+    t.run_shown(springs_out)
+    let mut glass_inputs = 0
+    let mut flat_edged = 0
+    for d in t.drawn() {
+      if d.glass.is_some() {
+        glass_inputs += 1
+        debug_assert(d.edge.0 == 0.0, "floating glass text_field/search_bar at rest must have edge width 0.0, got \{d.edge.0}")
+      } else if (d.edge.0 - hairline_w).abs() < 0.01 && (d.h - ctrl_input_h).abs() < 0.01 {
+        flat_edged += 1
+      }
+    }
+    debug_assert(glass_inputs == 2, "expected 2 floating glass inputs, got \{glass_inputs}")
+    debug_assert(flat_edged == 1, "flat=true search bar must retain hairline edge")
+    assert_no_nested_glass(t, label="inputs floating glass resting edge")
+    t.dispose()
+  }
+}
+
+test "lg_all_floating_glass_surfaces_unified_no_resting_edge" {
+  let modes = [false, true]
+  for dark in modes {
+    ui::set_glass_solid(None)
+    let seg = signals::signal(0)
+    let qty = signals::signal(4)
+    let sel_idx = signals::signal(0)
+    let menu_open = signals::signal(false)
+    let tab_idx = signals::signal(0)
+    let f1 = ui::Field::new()
+    let f2 = ui::Field::new()
+    let t = lg_case(
+      fn(page : view::View) -> Unit {
+        page.box(fn(row1 : view::View) -> Unit {
+          row1.row(view::Live::Is(true)).gap(view::Live::Is(12.0)).lines_up(view::Live::Is(Some(view::Along::Middle)))
+          liquid_button_node(row1, fn() { "Btn" }, fn() -> Unit { () })
+          liquid_icon_button_node(
+            row1,
+            fn() { "Icon" },
+            fn(c : view::View, ink : () -> Int64) -> Unit { flight_icon(c, 16.0, ink) },
+            fn() -> Unit { () },
+          )
+          liquid_button_group_node(row1, fn() {
+            [
+              LiquidGroupAction::new(label=fn() { "G1" }, icon=fn(c, ink) { flight_icon(c, 14.0, ink) }, press=fn() { () }),
+              LiquidGroupAction::new(label=fn() { "G2" }, icon=fn(c, ink) { flight_icon(c, 14.0, ink) }, press=fn() { () }),
+            ]
+          })
+          liquid_chip_node(row1, fn() { "Chip" }, fn() -> Unit { () })
+          let _ = liquid_stepper_node(row1, fn() { qty.get() }, fn(v : Int) -> Unit { qty.set(v) }, label=fn() { "Qty" })
+        })
+        page.box(fn(row2 : view::View) -> Unit {
+          row2.row(view::Live::Is(true)).gap(view::Live::Is(12.0)).lines_up(view::Live::Is(Some(view::Along::Middle)))
+          liquid_segmented_node(row2, fn() { ["A", "B"] }, fn() { seg.get() }, fn(i : Int) -> Unit { seg.set(i) }, width=180.0)
+          liquid_select_node(
+            row2,
+            page,
+            fn() { [LiquidSelectOption::new(label="Opt1"), LiquidSelectOption::new(label="Opt2")] },
+            fn() { sel_idx.get() },
+            fn(i : Int) -> Unit { sel_idx.set(i) },
+            width=160.0,
+          )
+          let _ = liquid_menu_button_node(
+            row2,
+            page,
+            fn() { menu_open.get() },
+            fn(v : Bool) -> Unit { menu_open.set(v) },
+            fn() { "Menu" },
+            fn() { [LiquidMenuEntry::item(label="One", on_select=fn() { () })] },
+          )
+        })
+        page.box(fn(row3 : view::View) -> Unit {
+          row3.row(view::Live::Is(true)).gap(view::Live::Is(12.0)).lines_up(view::Live::Is(Some(view::Along::Middle)))
+          row3.box(fn(w1 : view::View) -> Unit {
+            w1.width(view::Live::Is(Some(220.0)))
+            let _ = liquid_text_field_node(w1, f1, placeholder="Text")
+          })
+          let _ = row3.box(fn(w2 : view::View) -> Unit {
+            w2.width(view::Live::Is(Some(220.0)))
+            let _ = liquid_search_bar_node(w2, f2, placeholder="Search")
+          })
+        })
+        page.box(fn(row4 : view::View) -> Unit {
+          row4.row(view::Live::Is(true)).gap(view::Live::Is(12.0)).lines_up(view::Live::Is(Some(view::Along::Middle)))
+          liquid_toolbar_node(row4, fn(bar : view::View) -> Unit {
+            let _ = liquid_button_node(bar, fn() { "Tool" }, fn() -> Unit { () }, flat=true, ghost=true, height=32.0, pad_x=10.0)
+          })
+          let _ = liquid_panel_node(row4, fn(p : view::View) -> Unit {
+            let _ = p.box(fn(w : view::View) -> Unit {
+              let _ = w.words(view::Live::Is("Panel"), look=words_at(14.0)).ink(view::Live::By(fn() { colors().content }))
+            })
+          }, floating=true)
+        })
+        let _ = page.box(fn(tabs_wrap : view::View) -> Unit {
+          tabs_wrap.width(view::Live::Is(Some(320.0)))
+          let _ = liquid_bottom_tabs_node(tabs_wrap, ["One", "Two"], fn() { tab_idx.get() }, fn(i : Int) -> Unit { tab_idx.set(i) }, label="Unified Tabs")
+        })
+      },
+      dark=dark,
+      w=960.0,
+      h=760.0,
+    )
+    t.run_shown(springs_out)
+    let mut liquid_n = 0
+    for d in t.drawn() {
+      if d.glass.is_some() {
+        liquid_n += 1
+        debug_assert(d.edge.0 == 0.0, "all floating Glass::liquid surfaces at rest must have edge.0 == 0.0, got \{d.edge.0}")
+        debug_assert(d.shadow.0 > 0.0, "all floating Glass::liquid surfaces must carry outside shadow")
+      }
+    }
+    debug_assert(liquid_n == 13 && count_liquid_glass(t) == 13, "expected 13 floating Glass::liquid surfaces, got \{liquid_n}")
+    assert_no_nested_glass(t, label="all floating glass surfaces unified")
+    t.dispose()
+  }
+}
+
+test "lg_glass_lift_surface_continuous_strength_and_solid_fallback" {
+  let modes = [false, true]
+  for dark in modes {
+    let progress = signals::signal(0.0)
+    ui::set_glass_solid(None)
+    let t = lg_case(
+      fn(page : view::View) -> Unit {
+        let _ = page.box(fn(card : view::View) -> Unit {
+          card.width(view::Live::Is(Some(320.0))).padding(view::Live::Is((16.0, 12.0, 16.0, 12.0)))
+          lg_glass_lift_surface(
+            card,
+            fn() { progress.get() },
+            18.0,
+            flat_ground=fn() { if is_dark() { 0x1E1F24FFL } else { 0xF5F5F7FFL } },
+          )
+          let _ = card.box(fn(w : view::View) -> Unit {
+            let _ = w.words(view::Live::Is("Lifted Row"), look=words_at(14.0)).ink(view::Live::By(fn() { colors().content }))
+          })
+        })
+      },
+      dark=dark,
+      w=400.0,
+      h=240.0,
+    )
+    // t = 0.0: zero glass instances
+    debug_assert(count_liquid_glass(t) == 0, "lift rest emits 0 glass")
+    // t = 0.5: 1 liquid glass instance
+    progress.set(0.5)
+    t.set_frame_requested(true)
+    t.frame(ms=16.0)
+    debug_assert(count_liquid_glass(t) == 1, "lift mid emits 1 liquid glass")
+    assert_no_nested_glass(t, label="glass_lift mid")
+    // t = 1.0: 1 liquid glass instance
+    progress.set(1.0)
+    t.set_frame_requested(true)
+    t.frame(ms=16.0)
+    debug_assert(count_liquid_glass(t) == 1, "lift full emits 1 liquid glass")
+    // overshoot clamps cleanly
+    progress.set(-0.2)
+    t.set_frame_requested(true)
+    t.frame(ms=16.0)
+    debug_assert(count_liquid_glass(t) == 0, "lift negative overshoot emits 0 glass")
+    // solid fallback
+    ui::set_glass_solid(Some(true))
+    progress.set(0.5)
+    t.set_frame_requested(true)
+    t.frame(ms=16.0)
+    debug_assert(count_liquid_glass(t) == 0, "lift solid fallback emits 0 glass")
+    ui::set_glass_solid(None)
+    t.dispose()
+  }
+}
+
+test "lg_sheet_and_drawer_glass_symmetric_80_to_86_parity" {
+  let modes = [false, true]
+  for dark in modes {
+    set_dark(Some(dark))
+    let expected_rest = if dark { 0x202020CCL } else { 0xFDFCFDCCL }
+    let expected_full = if dark { 0x202020DCL } else { 0xFDFCFDDCL }
+    let sg = lg_sheet_glass(dark)
+    let dg = lg_drawer_glass(dark)
+    debug_assert(sg.tint == expected_rest, "lg_sheet_glass symmetric 80% tint")
+    debug_assert(dg.tint == expected_rest, "lg_drawer_glass symmetric 80% tint")
+    let sg_exp = lg_sheet_glass_at(dark, 1.0)
+    debug_assert(sg_exp.tint == expected_full, "lg_sheet_glass_at(1.0) symmetric 86% tint")
+    debug_assert(sg_exp.blur > sg.blur, "expanded blur increases")
+    debug_assert(sg_exp.refraction < sg.refraction, "expanded refraction decreases")
+    debug_assert((sg_exp.rim - 0.45).abs() < 0.01, "expanded rim == 0.45")
+  }
+  set_dark(None)
+}
+
+test "lg_liquid_drawer_leading_trailing_drag_and_zero_nested_glass" {
+  let modes = [false, true]
+  let sides = [DrawerSide::Leading, DrawerSide::Trailing]
+  for dark in modes {
+    for side in sides {
+      let open = signals::signal(true)
+      let t = lg_case(
+        fn(page : view::View) -> Unit {
+          let _ = liquid_drawer_node(
+            page,
+            fn() { open.get() },
+            fn() { open.set(false) },
+            fn() { "Inspector Drawer" },
+            fn(b : view::View) -> Unit {
+              let _ = liquid_list_node(
+                b,
+                fn() {
+                  [
+                    LiquidListRow::new(title="Dense Glass", value="80%"),
+                    LiquidListRow::new(title="Spring Settle", value="60 fps"),
+                  ]
+                },
+                dividers=false,
+                flat=true,
+              )
+            },
+            side=side,
+            width=320.0,
+            subtitle=fn() { "Floating Island" },
+          )
+        },
+        dark=dark,
+        w=900.0,
+        h=700.0,
+      )
+      t.run_shown(springs_out)
+      let rect = require_drawn(t, "Inspector Drawer", view::Role::Dialog)
+      let expected_x = match side {
+        DrawerSide::Leading => ovl_drawer_inset
+        DrawerSide::Trailing => 900.0 - 320.0 - ovl_drawer_inset
+      }
+      debug_assert((rect.x - expected_x).abs() < 1.5, "drawer x=\{rect.x} expected \{expected_x}")
+      debug_assert((rect.y - ovl_drawer_inset).abs() < 1.5, "drawer y=\{rect.y} expected \{ovl_drawer_inset}")
+      debug_assert((rect.h - (700.0 - 2.0 * ovl_drawer_inset)).abs() < 1.5, "drawer h=\{rect.h}")
+      debug_assert(count_liquid_glass(t) == 1, "drawer emits strictly 1 liquid glass")
+      assert_no_nested_glass(t, label="liquid_drawer")
+
+      // Over-pull toward expand direction -> rubber-band and stays open
+      let cx = rect.x + rect.w / 2.0
+      let cy = rect.y + rect.h / 2.0
+      let expand_dx = match side {
+        DrawerSide::Leading => 120.0
+        DrawerSide::Trailing => -120.0
+      }
+      t.drag(cx, cy, cx + expand_dx, cy, steps=4)
+      t.run_shown(springs_out)
+      debug_assert(open.get(), "over-pull must keep drawer open")
+      let after_over = require_drawn(t, "Inspector Drawer", view::Role::Dialog)
+      debug_assert((after_over.x - expected_x).abs() < 1.5, "drawer springs back after over-pull")
+
+      // Drag toward dismiss past 32% width -> closes cleanly
+      let dismiss_dx = match side {
+        DrawerSide::Leading => -160.0
+        DrawerSide::Trailing => 160.0
+      }
+      t.drag(cx, cy, cx + dismiss_dx, cy, steps=6)
+      t.run_shown(springs_out)
+      debug_assert(!open.get(), "drag past 32% width must dismiss drawer")
+      debug_assert(count_liquid_glass(t) == 0, "dismissed drawer emits 0 glass")
+      t.dispose()
+    }
+  }
+}
+
+test "lg_liquid_sheet_responsive_detents_wide_and_narrow_zero_nested_glass" {
+  // 1. Wide desktop (900x700): stays floating with symmetric close button
+  let modes = [false, true]
+  for dark in modes {
+    let open = signals::signal(true)
+    let exp = signals::signal(false)
+    let t = lg_case(
+      fn(page : view::View) -> Unit {
+        let _ = liquid_sheet_node(
+          page,
+          fn() { open.get() },
+          fn() { open.set(false) },
+          fn() { "Detent Sheet" },
+          fn(b : view::View) -> Unit {
+            let _ = b.box(fn(w : view::View) -> Unit {
+              let _ = w.words(view::Live::Is("Morphing detent body"), look=words_at(ovl_type_body)).ink(view::Live::By(fn() { colors().content }))
+            })
+          },
+          subtitle=fn() { "Medium to Large" },
+          detents=true,
+          expanded=fn() { exp.get() },
+          on_expanded=fn(v : Bool) -> Unit { exp.set(v) },
+        )
+      },
+      dark=dark,
+      w=900.0,
+      h=700.0,
+    )
+    t.run_shown(springs_out)
+    let r_med = require_drawn(t, "Detent Sheet", view::Role::Dialog)
+    let close_r = require_drawn(t, "Close", view::Role::Button)
+    debug_assert((close_r.w - 36.0).abs() < 0.5 && (close_r.h - 36.0).abs() < 0.5, "close button hit target == 36x36pt")
+    let close_top_gap = close_r.y - r_med.y
+    let close_right_gap = r_med.x + r_med.w - (close_r.x + close_r.w)
+    debug_assert((close_top_gap - close_right_gap).abs() < 0.6, "close button symmetric top/right")
+    let visual_inset = (close_r.h - ovl_close_btn_size) * 0.5
+    debug_assert((close_top_gap + visual_inset - 12.0).abs() < 0.6, "close visual circle top gap == 12pt")
+    debug_assert(count_liquid_glass(t) == 1, "detent sheet emits 1 liquid glass")
+    assert_no_nested_glass(t, label="sheet-detent-wide-med")
+
+    // Expand to Large detent on wide desktop -> taller while still floating
+    let exp_btn = require_drawn(t, "Expand Sheet", view::Role::Button)
+    t.tap(exp_btn.x + exp_btn.w / 2.0, exp_btn.y + exp_btn.h / 2.0)
+    t.run_shown(springs_out)
+    debug_assert(exp.get(), "Expand Sheet sets expanded=true")
+    let r_large = require_drawn(t, "Detent Sheet", view::Role::Dialog)
+    debug_assert(r_large.h > r_med.h + 120.0, "Large detent grows taller")
+    debug_assert((700.0 - (r_large.y + r_large.h) - ovl_sheet_wide_inset).abs() < 1.5, "wide Large stays floating")
+    assert_no_nested_glass(t, label="sheet-detent-wide-large", allow_large_overlay=true)
+
+    // Collapse back to Medium
+    let col_btn = require_drawn(t, "Collapse Sheet", view::Role::Button)
+    t.tap(col_btn.x + col_btn.w / 2.0, col_btn.y + col_btn.h / 2.0)
+    t.run_shown(springs_out)
+    debug_assert(!exp.get(), "Collapse Sheet sets expanded=false")
+
+    // Drag header downward > 80pt -> dismisses sheet
+    let r_back = require_drawn(t, "Detent Sheet", view::Role::Dialog)
+    let hx = r_back.x + r_back.w / 2.0
+    let hy = r_back.y + 40.0
+    t.drag(hx, hy, hx, hy + 130.0, steps=6)
+    t.run_shown(springs_out)
+    debug_assert(!open.get(), "drag down > 80pt dismisses sheet")
+    debug_assert(count_liquid_glass(t) == 0, "dismissed sheet emits 0 glass")
+    t.dispose()
+  }
+
+  // 2. Narrow phone (390x720): Medium floats with 10pt inset, Large docks flush on left/right/bottom (0pt)
+  let open_m = signals::signal(true)
+  let exp_m = signals::signal(false)
+  let tm = lg_case(
+    fn(page : view::View) -> Unit {
+      let _ = liquid_sheet_node(
+        page,
+        fn() { open_m.get() },
+        fn() { open_m.set(false) },
+        fn() { "Phone Sheet" },
+        fn(b : view::View) -> Unit {
+          let _ = b.box(fn(w : view::View) -> Unit {
+            let _ = w.words(view::Live::Is("Phone sheet body"), look=words_at(ovl_type_body)).ink(view::Live::By(fn() { colors().content }))
+          })
+        },
+        width=390.0,
+        detents=true,
+        expanded=fn() { exp_m.get() },
+        on_expanded=fn(v : Bool) -> Unit { exp_m.set(v) },
+      )
+    },
+    dark=false,
+    w=390.0,
+    h=720.0,
+  )
+  tm.run_shown(springs_out)
+  let rm_med = require_drawn(tm, "Phone Sheet", view::Role::Dialog)
+  debug_assert((rm_med.x - ovl_sheet_inset).abs() < 1.5, "phone medium left inset")
+  debug_assert((390.0 - (rm_med.x + rm_med.w) - ovl_sheet_inset).abs() < 1.5, "phone medium right inset")
+  debug_assert((720.0 - (rm_med.y + rm_med.h) - ovl_sheet_inset).abs() < 1.5, "phone medium bottom inset")
+  let eb = require_drawn(tm, "Expand Sheet", view::Role::Button)
+  tm.tap(eb.x + eb.w / 2.0, eb.y + eb.h / 2.0)
+  tm.run_shown(springs_out)
+  let rm_large = require_drawn(tm, "Phone Sheet", view::Role::Dialog)
+  debug_assert(rm_large.x.abs() < 1.0, "phone large docks left flush")
+  debug_assert((390.0 - (rm_large.x + rm_large.w)).abs() < 1.0, "phone large docks right flush")
+  debug_assert((720.0 - (rm_large.y + rm_large.h)).abs() < 1.5, "phone large docks bottom flush")
+  assert_no_nested_glass(tm, label="sheet-detent-phone-large", allow_large_overlay=true)
+  tm.dispose()
+}
+
+test "lg_bar_pill_group_concentric_single_glass_and_solid_fallback" {
+  let modes = [false, true]
+  for dark in modes {
+    ui::set_glass_solid(None)
+    let clicks = ui::ref_new(0)
+    let t = lg_case(
+      fn(page : view::View) -> Unit {
+        let _ = liquid_bar_pill_group_node(
+          page,
+          fn(pill : view::View) -> Unit {
+            liquid_button_node(
+              pill,
+              fn() { "Share" },
+              fn() -> Unit { clicks.v = clicks.v + 1 },
+              flat=true,
+              ghost=true,
+              pad_x=12.0,
+            )
+            let _ = liquid_button_node(
+              pill,
+              fn() { "Export" },
+              fn() -> Unit { clicks.v = clicks.v + 10 },
+              flat=true,
+              ghost=true,
+              pad_x=12.0,
+            )
+          },
+          label=fn() { "Top Bar Pill" },
+        )
+      },
+      dark=dark,
+      w=480.0,
+      h=160.0,
+    )
+    t.set_a11y(true)
+    t.run_shown(springs_out)
+    let pill = require_drawn(t, "Top Bar Pill", view::Role::Group)
+    let share = require_drawn(t, "Share", view::Role::Button)
+    let exp = require_drawn(t, "Export", view::Role::Button)
+    debug_assert((pill.h - 36.0).abs() < 0.01, "bar pill group default height must be 36pt")
+    debug_assert((share.h - 36.0).abs() < 0.01 && (exp.h - 36.0).abs() < 0.01, "inner button hit targets reach 36pt")
+    let share_vis_y = share.y + (share.h - button_h) * 0.5
+    debug_assert(((pill.h / 2.0 - 2.0) - button_h / 2.0).abs() < 0.01, "bar pill concentric: 17 - 2 == 15")
+    debug_assert((share_vis_y - pill.y - 2.0).abs() < 0.01, "inner button visual top inset must be 2pt")
+    debug_assert((share.x - pill.x - 2.0).abs() < 0.01, "first inner button left inset must be 2pt")
+    debug_assert(count_liquid_glass(t) == 1, "bar pill group must emit strictly 1 liquid glass")
+    debug_assert(t.adaptive_glyphs() > 0, "bar pill group must enable adaptive=true for inner glyphs")
+    let expected_shadow = if dark { 6.0 } else { 4.0 }
+    debug_assert((pill.shadow.0 - expected_shadow).abs() < 0.01, "bar pill group must use tight lg_bar_pill_shadow")
+    debug_assert(pill.edge.0 == 0.0, "bar pill group at rest has 0 edge width")
+    assert_no_nested_glass(t, label="bar_pill_group")
+    assert_clean_tester(t, "bar_pill_group")
+    t.tap_by_name("Share")
+    t.run_shown(springs_out)
+    debug_assert(clicks.v == 1, "clicking Share inside bar pill group triggers press")
+    t.dispose()
+
+    // glass_solid() fallback: 0 liquid glass, 1pt hairline edge, 0 faults
+    ui::set_glass_solid(Some(true))
+    let ts = lg_case(
+      fn(page : view::View) -> Unit {
+        let _ = liquid_bar_pill_group_node(
+          page,
+          fn(pill : view::View) -> Unit {
+            let _ = liquid_button_node(pill, fn() { "Share" }, fn() -> Unit { () }, flat=true, ghost=true, pad_x=12.0)
+          },
+          label=fn() { "Solid Pill" },
+        )
+      },
+      dark=dark,
+      w=480.0,
+      h=160.0,
+    )
+    ts.run_shown(springs_out)
+    let solid_pill = require_drawn(ts, "Solid Pill", view::Role::Group)
+    debug_assert(count_liquid_glass(ts) == 0, "glass_solid=true bar pill group emits 0 liquid glass")
+    debug_assert((solid_pill.edge.0 - 1.0).abs() < 0.01, "glass_solid=true bar pill group shows 1pt hairline edge")
+    assert_clean_tester(ts, "bar_pill_group solid")
+    ui::set_glass_solid(None)
+    ts.dispose()
+  }
+}
+
+test "lg_capsule_lens_panel_and_collapsible_tabs_slide_invariants" {
+  ui::set_glass_solid(None)
+  // 1. liquid_capsule_node + liquid_panel_shell_node + liquid_lens_overlay_node: zero hidden glass at rest
+  let lens_sig = signals::signal(0.0)
+  let t1 = lg_case(fn(p : view::View) -> Unit {
+    liquid_capsule_node(p, fn(c) {
+      let _ = c.width(view::Live::Is(Some(120.0))).height(view::Live::Is(Some(36.0)))
+    }, radius=Some(18.0))
+    liquid_panel_shell_node(p, fn(panel) {
+      let _ = panel.width(view::Live::Is(Some(160.0))).height(view::Live::Is(Some(80.0)))
+    })
+    liquid_lens_overlay_node(p, fn() { lens_sig.get() }, fn() { 30.0 }, width=fn() { 80.0 })
+  })
+  t1.run_shown(springs_out)
+  debug_assert(count_liquid_glass(t1) == 2, "capsule + panel emit 2 glass; idle lens overlay emits 0")
+  assert_no_nested_glass(t1, label="capsule_panel_lens")
+  t1.dispose()
+
+  // 2. liquid_collapsible_tabs_node: minimized trailing orb slides tightly beside 46x46 orb (x == ctab_h + ctab_gap == 56)
+  let sel = signals::signal(0)
+  let min_sig = signals::signal(false)
+  let t2 = lg_case(fn(p : view::View) -> Unit {
+    let _ = liquid_collapsible_tabs_node(
+      p,
+      ["Home", "Browse", "Radio"],
+      fn() { sel.get() },
+      fn(i) { sel.set(i) },
+      fn() { min_sig.get() },
+      fn() { min_sig.set(false) },
+      fn() { () },
+      action_label=fn() { "Collapsible Search" },
+      expanded_width=260.0,
+    )
+  })
+  t2.set_a11y(true)
+  t2.run_shown(springs_out)
+  let sc2 = t2.scene()
+  let mut t2_adaptive = 0
+  let mut k2 = 0
+  while k2 < sc2.ninst {
+    let b = k2 * 64
+    if sc2.inst[b + 5].to_int() == 6 {
+      debug_assert(sc2.inst[b + 14] < 0.0, "liquid_collapsible_tabs_node glass must enable adaptive=true")
+      t2_adaptive += 1
+    }
+    k2 += 1
+  }
+  debug_assert(t2_adaptive >= 2, "liquid_collapsible_tabs_node must emit adaptive tab + action glass")
+  let act_exp = require_drawn(t2, "Collapsible Search", view::Role::Button)
+  min_sig.set(true)
+  t2.run_shown(springs_out)
+  let act_min = require_drawn(t2, "Collapsible Search", view::Role::Button)
+  let exp_orb = require_drawn(t2, "Expand Home", view::Role::Button)
+  debug_assert((exp_orb.w - 46.0).abs() < 0.5 && (exp_orb.h - 46.0).abs() < 0.5, "collapsed tab orb must be 46x46")
+  debug_assert(act_min.x < act_exp.x - 150.0, "trailing action orb must slide left when minimized")
+  debug_assert(((act_min.x - (exp_orb.x + exp_orb.w)) - 10.0).abs() < 1.0, "trailing orb must sit 10pt beside collapsed orb")
+  assert_no_nested_glass(t2, label="collapsible_tabs_minimized")
+  t2.dispose()
+
+  // 3. liquid_bottom_tabs_node compact desktop height=44.0
+  let tab_sel = signals::signal(0)
+  let t3 = lg_case(fn(p : view::View) -> Unit {
+    let _ = p.box(fn(b) {
+      b.width(view::Live::Is(Some(460.0)))
+      let _ = liquid_bottom_tabs_node(
+        b,
+        ["A", "B", "C", "D"],
+        fn() { tab_sel.get() },
+        fn(i) { tab_sel.set(i) },
+        label="Compact Dock",
+        height=44.0,
+      )
+    })
+  })
+  t3.set_a11y(true)
+  t3.run_shown(springs_out)
+  let sc3 = t3.scene()
+  let mut t3_adaptive = 0
+  let mut k3 = 0
+  while k3 < sc3.ninst {
+    let b = k3 * 64
+    if sc3.inst[b + 5].to_int() == 6 {
+      debug_assert(sc3.inst[b + 14] < 0.0, "liquid_bottom_tabs_node glass must enable adaptive=true")
+      t3_adaptive += 1
+    }
+    k3 += 1
+  }
+  debug_assert(t3_adaptive >= 1, "liquid_bottom_tabs_node must emit adaptive bar glass")
+  let tab_a = require_drawn(t3, "A", view::Role::Tab)
+  debug_assert((tab_a.h - 44.0).abs() < 0.5, "desktop compact bottom tabs must honor height=44.0")
+  assert_no_nested_glass(t3, label="bottom_tabs_compact_44")
+  t3.dispose()
+}
+
+test "lg_segmented_auto_width_no_truncation_and_narrow_shrink" {
+  ui::set_glass_solid(None)
+
+  // 1. Default auto-width (width=None) for ["Canvas", "Page"]
+  let sel1 = signals::signal(0)
+  let t1 = lg_case(
+    fn(page : view::View) -> Unit {
+      let _ = liquid_segmented_node(page, fn() { ["Canvas", "Page"] }, fn() { sel1.get() }, fn(i : Int) -> Unit { sel1.set(i) })
+    },
+    w=640.0,
+    h=240.0,
+  )
+  t1.set_a11y(true)
+  t1.run_shown(springs_out)
+  let canvas_w = ui::measure_text_width("Canvas", ctrl_type_seg, weight=weight_medium)
+  let slot_w1 = dmax(36.0, canvas_w.ceil() + 2.0 * ctrl_seg_px + 2.0)
+  let expected_w1 = 2.0 * ctrl_seg_pad + 2.0 * slot_w1
+  let ctrl1 = require_drawn(t1, "Segmented Control", view::Role::TabList)
+  let seg_canvas = require_drawn(t1, "Canvas", view::Role::Tab)
+  let px1 = if seg_canvas.w > 0.0 && seg_canvas.w < 86.0 { 4.0 } else { ctrl_seg_px }
+  debug_assert((ctrl1.w - expected_w1).abs() < 0.5, "auto-width outer width=\{ctrl1.w} expected \{expected_w1}")
+  debug_assert(seg_canvas.w - 2.0 * px1 >= canvas_w, "Canvas segment inner width=\{seg_canvas.w - 2.0 * px1} < measured=\{canvas_w}")
+  let mut found_canvas_words = false
+  for d in t1.drawn() {
+    if d.words == "Canvas" {
+      found_canvas_words = true
+      debug_assert(d.w >= canvas_w - 0.01, "Canvas text node width=\{d.w} < measured=\{canvas_w}")
+    }
+  }
+  debug_assert(found_canvas_words, "expected drawn words node for Canvas")
+  assert_no_nested_glass(t1, label="segmented auto_width Canvas/Page")
+  assert_clean_tester(t1, "segmented auto_width Canvas/Page")
+  t1.dispose()
+
+  // 2. Asymmetric long/short labels ["VeryLongSegmentTitle", "Go"] (width=None)
+  let sel2 = signals::signal(0)
+  let t2 = lg_case(
+    fn(page : view::View) -> Unit {
+      let _ = liquid_segmented_node(page, fn() { ["VeryLongSegmentTitle", "Go"] }, fn() { sel2.get() }, fn(i : Int) -> Unit { sel2.set(i) })
+    },
+    w=640.0,
+    h=240.0,
+  )
+  t2.set_a11y(true)
+  t2.run_shown(springs_out)
+  let long_w = ui::measure_text_width("VeryLongSegmentTitle", ctrl_type_seg, weight=weight_medium)
+  let slot_w2 = dmax(36.0, long_w.ceil() + 2.0 * ctrl_seg_px + 2.0)
+  let expected_w2 = 2.0 * ctrl_seg_pad + 2.0 * slot_w2
+  let ctrl2 = require_drawn(t2, "Segmented Control", view::Role::TabList)
+  let seg_long = require_drawn(t2, "VeryLongSegmentTitle", view::Role::Tab)
+  let px2 = if seg_long.w > 0.0 && seg_long.w < 86.0 { 4.0 } else { ctrl_seg_px }
+  debug_assert((ctrl2.w - expected_w2).abs() < 0.5, "long auto-width outer width=\{ctrl2.w} expected \{expected_w2}")
+  debug_assert(seg_long.w - 2.0 * px2 >= long_w, "VeryLongSegmentTitle segment inner width=\{seg_long.w - 2.0 * px2} < measured=\{long_w}")
+  let mut found_long_words = false
+  for d in t2.drawn() {
+    if d.words == "VeryLongSegmentTitle" {
+      found_long_words = true
+      debug_assert(d.w >= long_w - 0.01, "VeryLongSegmentTitle text node width=\{d.w} < measured=\{long_w}")
+    }
+  }
+  debug_assert(found_long_words, "expected drawn words node for VeryLongSegmentTitle")
+  assert_no_nested_glass(t2, label="segmented auto_width VeryLongSegmentTitle/Go")
+  assert_clean_tester(t2, "segmented auto_width VeryLongSegmentTitle/Go")
+  t2.dispose()
+
+  // 3. Narrow parent container (width=90.0) still shrinks cleanly without overflowing
+  let sel3 = signals::signal(0)
+  let t3 = lg_case(
+    fn(page : view::View) -> Unit {
+      let _ = page.box(fn(narrow : view::View) -> Unit {
+        narrow.width(view::Live::Is(Some(90.0)))
+        let _ = liquid_segmented_node(narrow, fn() { ["Canvas", "Page"] }, fn() { sel3.get() }, fn(i : Int) -> Unit { sel3.set(i) })
+      })
+    },
+    w=480.0,
+    h=240.0,
+  )
+  t3.run_shown(springs_out)
+  let ctrl3 = require_drawn(t3, "Segmented Control", view::Role::TabList)
+  debug_assert(ctrl3.w > 0.0 && ctrl3.w <= 90.0 + 0.5, "narrow parent must shrink segmented control to <= 90.0, got \{ctrl3.w}")
+  assert_no_nested_glass(t3, label="segmented auto_width narrow container")
+  t3.dispose()
+}
+
+fn seg_flat_sheet_case(dark : Bool, seg : signals::Signal[Int]) -> ui::Tester {
+  ui::set_glass_solid(None)
+  let t = lg_case(
+    fn(page : view::View) -> Unit {
+      let _ = liquid_sheet_node(
+        page,
+        fn() { true },
+        fn() -> Unit { () },
+        fn() { "Display" },
+        fn(b : view::View) -> Unit {
+          liquid_segmented_node(
+            b,
+            fn() { ["Day", "Week", "Month"] },
+            fn() { seg.get() },
+            fn(i : Int) -> Unit { seg.set(i) },
+            width=300.0,
+            flat=true,
+          )
+          b.box(fn(w : view::View) -> Unit {
+            let _ = w.words(view::Live::Is("Applies to every calendar."), look=words_at(13.0))
+          })
+          let _ = b.box(fn(w : view::View) -> Unit {
+            let _ = w.words(view::Live::Is("Week starts on Monday."), look=words_at(13.0))
+          })
+        },
+      )
+    },
+    dark=dark,
+    w=800.0,
+    h=700.0,
+  )
+  t.run_shown(springs_out)
+  t
+}
+
+fn seg_flat_center(t : ui::Tester, name : String) -> (Double, Double) {
+  let d = require_drawn(t, name, view::Role::Tab)
+  (d.x + d.w * 0.5, d.y + d.h * 0.5)
+}
+
+test "lg_segmented_flat_inside_sheet_zero_glass_at_rest_and_dragging" {
+  for dark in [false, true] {
+    let seg = signals::signal(0)
+    let t = seg_flat_sheet_case(dark, seg)
+    let tag = if dark { "dark" } else { "light" }
+    debug_assert(t.drawn_by_name("Display", role=view::Role::Dialog).is_some(), "\{tag}: sheet is open")
+    debug_assert(count_liquid_glass(t) == 1, "\{tag}: flat segmented in a sheet: only the sheet's glass, got \{count_liquid_glass(t)}")
+    assert_apple_ui(t, label="segmented flat in sheet rest \{tag}", allow_large_overlay=true)
+
+    // Tap selects.
+    let (wx, wy) = seg_flat_center(t, "Week")
+    t.tap(wx, wy)
+    t.run_shown(springs_out)
+    debug_assert(seg.get() == 1, "\{tag}: tapping Week selects it, got \{seg.get()}")
+    debug_assert(count_liquid_glass(t) == 1, "\{tag}: still one glass after a tap")
+
+    // Press lifts the lazy clear loupe immediately, then drag to Month and settle back to 0 extra glass at rest.
+    let (dx, dy) = seg_flat_center(t, "Week")
+    let (mx, _) = seg_flat_center(t, "Month")
+    t.press_at(dx, dy)
+    t.run_for(120.0)
+    debug_assert(count_liquid_glass(t) == 2, "\{tag}: pressed flat segmented mounts transient loupe (sheet + loupe), got \{count_liquid_glass(t)}")
+    let mut k = 1
+    while k <= 8 {
+      let x = dx + (mx - dx) * k.to_double() / 8.0
+      t.set_time(t.time() + ui::input_step_ms)
+      t.move_to(x, dy)
+      debug_assert(count_liquid_glass(t) == 2, "\{tag}: dragging step \{k} keeps sheet + single loupe, got \{count_liquid_glass(t)}")
+      k += 1
+    }
+    t.release(mx, dy)
+    t.run_shown(springs_out)
+    debug_assert(seg.get() == 2, "\{tag}: dragging to Month selects it, got \{seg.get()}")
+    debug_assert(count_liquid_glass(t) == 1, "\{tag}: one glass after the drag settles")
+    assert_apple_ui(t, label="segmented flat in sheet settled \{tag}", allow_large_overlay=true)
+    t.dispose()
+  }
+  set_dark(None)
+}
+
+test "lg_segmented_default_keeps_glass_track" {
+  ui::set_glass_solid(None)
+  let seg = signals::signal(0)
+  let t = lg_case(
+    fn(page : view::View) -> Unit {
+      let _ = liquid_segmented_node(page, fn() { ["Day", "Week"] }, fn() { seg.get() }, fn(i : Int) -> Unit { seg.set(i) }, width=240.0)
+    },
+    w=480.0,
+    h=200.0,
+  )
+  t.run_shown(springs_out)
+  debug_assert(count_liquid_glass(t) >= 1, "default segmented keeps its glass track, got \{count_liquid_glass(t)}")
+  t.dispose()
+  set_dark(None)
+}
+
+test "lg_popover_auto_width_when_zero" {
+  ui::set_glass_solid(None)
+  set_dark(Some(false))
+  let open = signals::signal(true)
+  let t = lg_case(
+    fn(page : view::View) -> Unit {
+      let _ = liquid_popover_node(
+        page,
+        page,
+        fn() { open.get() },
+        fn(v : Bool) -> Unit { open.set(v) },
+        fn() { "Trigger" },
+        fn(tr : view::View, _d : headless::Disclosure) -> Unit {
+          let _ = tr.width(view::Live::Is(Some(80.0))).height(view::Live::Is(Some(36.0)))
+        },
+        fn() { "Auto Popover" },
+        fn(c : view::View) -> Unit {
+          let _ = c.box(fn(b : view::View) -> Unit {
+            let _ = b.width(view::Live::Is(Some(120.0))).height(view::Live::Is(Some(40.0)))
+          })
+        },
+        width=0.0,
+        pad=10.0,
+      )
+    },
+    w=480.0,
+    h=320.0,
+  )
+  t.run_shown(springs_out)
+  let pop_d = require_drawn(t, "Auto Popover", view::Role::Dialog)
+  debug_assert(pop_d.w > 120.0 && pop_d.w < 200.0, "width=0.0 popover must auto-size to content (~140pt), got \{pop_d.w}")
+  t.dispose()
+  set_dark(None)
+}
+
+test "lg_popover_button_neutral_active_avoids_blue_tint" {
+  ui::set_glass_solid(None)
+  for dark in [false, true] {
+    set_dark(Some(dark))
+    let open_a = signals::signal(false)
+    let open_b = signals::signal(false)
+    let t = lg_case(
+      fn(page : view::View) -> Unit {
+        let _ = page.box(fn(r : view::View) -> Unit {
+          r.row(view::Live::Is(true)).gap(view::Live::Is(12.0))
+          liquid_popover_button_node(
+            r,
+            page,
+            fn() { open_a.get() },
+            fn(v : Bool) -> Unit { open_a.set(v) },
+            fn() { "Neutral Active" },
+            fn(_c : view::View) -> Unit { () },
+            flat=true,
+            active=fn() { true },
+            neutral_active=true,
+          )
+          let _ = liquid_popover_button_node(
+            r,
+            page,
+            fn() { open_b.get() },
+            fn(v : Bool) -> Unit { open_b.set(v) },
+            fn() { "Accent Active" },
+            fn(_c : view::View) -> Unit { () },
+            flat=true,
+            active=fn() { true },
+            neutral_active=false,
+          )
+        })
+      },
+      w=480.0,
+      h=200.0,
+    )
+    t.run_shown(springs_out)
+    let neutral_d = require_drawn(t, "Neutral Active", view::Role::Button)
+    let accent_d = require_drawn(t, "Accent Active", view::Role::Button)
+    debug_assert(neutral_d.ground == ovl_action_pill_ground(is_dark()), "neutral_active=true uses neutral pill ground")
+    debug_assert(neutral_d.ground != ctrl_chip_selected_tint(is_dark()), "neutral_active=true must not use blue accent tint")
+    debug_assert(accent_d.ground == ctrl_chip_selected_tint(is_dark()), "neutral_active=false keeps blue accent tint")
+    t.dispose()
+  }
+  set_dark(None)
+}
+
+test "lg_segmented_immediate_press_lens_and_zero_glass_at_rest" {
+  ui::set_glass_solid(None)
+  for is_flat in [true, false] {
+    let chosen = signals::signal(0)
+    let drag = DampedDrag::new(0.0, lo=0.0, hi=2.0, held_scale=ctrl_seg_held_scale)
+    let t = lg_case(
+      fn(page : view::View) -> Unit {
+        let _ = liquid_segmented_node(
+          page,
+          fn() { ["Low", "Med", "High"] },
+          fn() { chosen.get() },
+          fn(i : Int) -> Unit { chosen.set(i) },
+          width=270.0,
+          drag=drag,
+          flat=is_flat,
+        )
+      },
+      w=400.0,
+      h=160.0,
+    )
+    t.run_shown(springs_out)
+    let rest_glass = count_liquid_glass(t)
+    let expected_rest = if is_flat { 0 } else { 1 }
+    debug_assert(rest_glass == expected_rest, "flat=\{is_flat}: rest glass must be \{expected_rest}, got \{rest_glass}")
+    let node = match drag.node.v {
+      Some(n) => n
+      None => { debug_assert(false, "drag attached"); t.dispose(); return }
+    }
+    let low_d = require_drawn(t, "Low", view::Role::Tab)
+    t.press_at(low_d.x + low_d.w / 2.0, low_d.y + low_d.h / 2.0)
+    t.run_for(60.0)
+    debug_assert(drag.pressed(node) > 0.0, "flat=\{is_flat}: press lifts lens immediately with 0ms hold delay")
+    debug_assert(count_liquid_glass(t) == expected_rest + 1, "flat=\{is_flat}: pressed mounts single clear loupe")
+    t.release(low_d.x + low_d.w / 2.0, low_d.y + low_d.h / 2.0)
+    t.run_shown(springs_out)
+    debug_assert(drag.pressed(node) < 0.001, "flat=\{is_flat}: lens settles after release")
+    debug_assert(count_liquid_glass(t) == expected_rest, "flat=\{is_flat}: settles back to \{expected_rest} glass")
+    t.dispose()
+  }
+  set_dark(None)
+}
+
+fn lg_said_count(name : String, role : view::Role) -> Int {
+  let tree = match ui::view_tree() {
+    Some(tr) => tr
+    None => return 0
+  }
+  let mut n = 0
+  for sn in tree.said_order() {
+    match sn.said {
+      Some(sd) => if sd.role == role && sd.label == name { n += 1 }
+      None => ()
+    }
+  }
+  n
+}
+
+test "lg_popover_button_rebuilt_in_a_list_while_open_leaves_one_layer" {
+  ui::set_glass_solid(None)
+  set_dark(Some(false))
+  let open = signals::signal(true)
+  let gen = signals::signal(0)
+  let page_ref : signals::Ref[Option[view::View]] = ui::ref_new(None)
+  let t = lg_case(
+    fn(page : view::View) -> Unit {
+      page_ref.v = Some(page)
+      let _ = page.box(fn(bar : view::View) -> Unit {
+        bar.row(view::Live::Is(true)).gap(view::Live::Is(12.0))
+        // (a toolbar's item made anew as `gen` changes, its popover shown in the long-lived page)
+        bar.pick(fn() { gen.get() }, fn(item : view::View, _g : Int) -> Unit {
+          let _ = liquid_popover_button_node(
+            item,
+            page,
+            fn() { open.get() },
+            fn(v : Bool) -> Unit { open.set(v) },
+            fn() { "Filters" },
+            fn(c : view::View) -> Unit {
+              let _ = c.box(fn(b : view::View) -> Unit {
+                let _ = b.width(view::Live::Is(Some(120.0))).height(view::Live::Is(Some(40.0)))
+              })
+            },
+            content_label=fn() { "Filters Panel" },
+          )
+        }, at_once=true)
+      })
+    },
+    w=480.0,
+    h=320.0,
+  )
+  t.run_shown(springs_out)
+  let page = match page_ref.v { Some(p) => p; None => panic("missing page") }
+  debug_assert(lg_said_count("Filters Panel", view::Role::Dialog) == 1, "one popover open")
+  let kids0 = page.kids().length()
+  let links0 = signals::live_link_count()
+  let mut links_steady = -1
+  for i in 1..=10 {
+    gen.set(i)
+    t.run_shown(springs_out)
+    debug_assert(open.get(), "open kept as the button is made anew")
+    debug_assert(lg_said_count("Filters Panel", view::Role::Dialog) == 1, "exactly one popover layer after rebuild \{i}")
+    debug_assert(page.kids().length() == kids0, "page holds no orphaned layer after rebuild \{i}")
+    let cur = signals::live_link_count()
+    if links_steady < 0 {
+      links_steady = cur
+      debug_assert(cur <= links0, "no subscription leaked on rebuild 1 (got \{cur} > \{links0})")
+    } else {
+      debug_assert(cur == links_steady, "no subscription left behind after rebuild \{i} (got \{cur} vs \{links_steady})")
+    }
+  }
+  t.dispose()
+  set_dark(None)
+}
+
+test "lg_compact_toggle_symmetric_36pt_hit_target_and_layout_width" {
+  ui::set_glass_solid(None)
+  set_dark(Some(false))
+  let on = signals::signal(false)
+  let row_ref : signals::Ref[Option[view::View]] = ui::ref_new(None)
+  let tog_ref : signals::Ref[Option[view::View]] = ui::ref_new(None)
+  let t = lg_case(
+    fn(page : view::View) -> Unit {
+      let _ = page.box(fn(row : view::View) -> Unit {
+        row_ref.v = Some(row)
+        row.row(view::Live::Is(true)).lines_up(view::Live::Is(Some(view::Along::Middle)))
+        tog_ref.v = Some(liquid_toggle_node(
+          row,
+          fn() { on.get() },
+          fn(v : Bool) -> Unit { on.set(v) },
+          fn() { "Compact Switch" },
+          width=26.0,
+          height=16.0,
+        ))
+      })
+    },
+    w=200.0,
+    h=100.0,
+  )
+  t.run_shown(springs_out)
+  // Must pass full Apple UI craft gate (including 36pt minimum hit-target check)
+  assert_apple_ui(t, label="compact_toggle_26x16")
+  let row = match row_ref.v { Some(r) => r; None => panic("missing row") }
+  let tog = match tog_ref.v { Some(v) => v; None => panic("missing toggle") }
+  let row_r = row.rect()
+  let tog_r = tog.rect()
+  debug_assert(
+    (tog_r.2 - 36.0).abs() < 0.01 && (tog_r.3 - 36.0).abs() < 0.01,
+    "outer interactive toggle must be 36x36pt, got \{tog_r.2}x\{tog_r.3}",
+  )
+  debug_assert(
+    (row_r.2 - 26.0).abs() < 0.01,
+    "compact toggle must occupy 26pt layout width in parent row via negative horizontal margin, got \{row_r.2}",
+  )
+  let kids = tog.kids()
+  debug_assert(kids.length() >= 1, "toggle must have inner visual track")
+  let vis_r = kids[0].rect()
+  debug_assert(
+    (vis_r.2 - 26.0).abs() < 0.01 && (vis_r.3 - 16.0).abs() < 0.01,
+    "inner visual track must be 26x16pt, got \{vis_r.2}x\{vis_r.3}",
+  )
+  // Verify inner visual track is centered inside the 36x36 outer hit box
+  let dx = (vis_r.0 + vis_r.2 * 0.5) - (tog_r.0 + tog_r.2 * 0.5)
+  let dy = (vis_r.1 + vis_r.3 * 0.5) - (tog_r.1 + tog_r.3 * 0.5)
+  debug_assert(dx.abs() < 0.5 && dy.abs() < 0.5, "visual track centered in hit box, delta=(\{dx}, \{dy})")
+  // Verify click toggles state cleanly
+  debug_assert(!on.get(), "initially off")
+  t.tap(tog_r.0 + tog_r.2 * 0.5, tog_r.1 + tog_r.3 * 0.5)
+  t.run_shown(springs_out)
+  debug_assert(on.get(), "click toggles compact switch on")
+  t.tap(tog_r.0 + tog_r.2 * 0.5, tog_r.1 + tog_r.3 * 0.5)
+  t.run_shown(springs_out)
+  debug_assert(!on.get(), "second click toggles compact switch off")
+  t.dispose()
+  set_dark(None)
+}
+
+test "lg_sheet_ios27_compact_root_hides_close_and_stepped_shows_back_and_close" {
+  let modes = [false, true]
+  for dark in modes {
+    ui::set_glass_solid(None)
+    let open = signals::signal(true)
+    let step = signals::signal(0)
+    let exp = signals::signal(false)
+    let t = lg_case(
+      fn(page : view::View) -> Unit {
+        let _ = liquid_sheet_node(
+          page,
+          fn() { open.get() },
+          fn() -> Unit { open.set(false) },
+          fn() { if step.get() == 0 { "Display Settings" } else { "Text Size & Contrast Details" } },
+          fn(b : view::View) -> Unit {
+            let _ = b.box(fn(w : view::View) -> Unit {
+              let _ = w.words(view::Live::Is("Compact sheet body"), look=words_at(ovl_type_body)).ink(view::Live::By(fn() { colors().content }))
+            })
+          },
+          subtitle=fn() { if step.get() == 0 { "Root step" } else { "Stepped subpage" } },
+          on_back=fn() -> Unit {
+            if step.get() > 0 {
+              step.set(step.get() - 1)
+            }
+          },
+          can_back=fn() -> Bool { step.get() > 0 },
+          width=390.0,
+          detents=true,
+          expanded=fn() { exp.get() },
+          on_expanded=fn(v : Bool) -> Unit { exp.set(v) },
+        )
+      },
+      dark=dark,
+      w=390.0,
+      h=720.0,
+    )
+    t.run_shown(springs_out)
+
+    // 1. Compact root page: neither Back nor Close is mounted
+    let dlg_root = require_drawn(t, "Display Settings", view::Role::Dialog)
+    debug_assert(t.drawn_by_name("Close", role=view::Role::Button).is_none(), "compact root sheet must omit Close button")
+    debug_assert(t.drawn_by_name("Back", role=view::Role::Button).is_none(), "compact root sheet must omit Back button")
+    let cf_root = t.corner_faults()
+    debug_assert(cf_root.length() == 0, "compact root sheet zero corner faults: \{cf_root.length()}")
+    assert_no_nested_glass(t, label="sheet-compact-root", allow_large_overlay=true)
+    assert_clean_tester(t, "sheet-compact-root")
+
+    // Verify centered title on compact root
+    match t.rect_of("Display Settings") {
+      Some((tx, _ty, tw, _th)) => {
+        let title_cx = tx + tw * 0.5
+        let dlg_cx = dlg_root.x + dlg_root.w * 0.5
+        debug_assert((title_cx - dlg_cx).abs() < 1.5, "compact root title centered: \{title_cx} vs \{dlg_cx}")
+      }
+      None => debug_assert(false, "compact root title drawn")
+    }
+
+    // 2. Step into subpage -> both Back (<) and Close (x) mount symmetrically as 44x44pt (r=22pt) at 16pt inset
+    step.set(1)
+    t.frame()
+    t.run_shown(springs_out)
+    let dlg_step = require_drawn(t, "Text Size & Contrast Details", view::Role::Dialog)
+    let back_r = require_drawn(t, "Back", view::Role::Button)
+    let close_r = require_drawn(t, "Close", view::Role::Button)
+    debug_assert(
+      (back_r.w - ovl_sheet_compact_btn_size).abs() < 0.5 && (back_r.h - ovl_sheet_compact_btn_size).abs() < 0.5,
+      "compact Back size == 44x44pt, got \{back_r.w}x\{back_r.h}",
+    )
+    debug_assert(
+      (close_r.w - ovl_sheet_compact_btn_size).abs() < 0.5 && (close_r.h - ovl_sheet_compact_btn_size).abs() < 0.5,
+      "compact Close size == 44x44pt, got \{close_r.w}x\{close_r.h}",
+    )
+    let back_left_gap = back_r.x - dlg_step.x
+    let back_top_gap = back_r.y - dlg_step.y
+    let close_right_gap = dlg_step.x + dlg_step.w - (close_r.x + close_r.w)
+    let close_top_gap = close_r.y - dlg_step.y
+    debug_assert((back_left_gap - ovl_sheet_compact_hdr_pad).abs() < 0.6, "Back at x=16pt inset, got \{back_left_gap}")
+    debug_assert((back_top_gap - ovl_sheet_compact_hdr_pad).abs() < 0.6, "Back at y=16pt inset, got \{back_top_gap}")
+    debug_assert((close_right_gap - ovl_sheet_compact_hdr_pad).abs() < 0.6, "Close at sw-60 (16pt right inset), got \{close_right_gap}")
+    debug_assert((close_top_gap - ovl_sheet_compact_hdr_pad).abs() < 0.6, "Close at y=16pt inset, got \{close_top_gap}")
+    let cf_step = t.corner_faults()
+    debug_assert(cf_step.length() == 0, "compact stepped sheet zero corner faults: \{cf_step.length()}")
+    assert_no_nested_glass(t, label="sheet-compact-stepped", allow_large_overlay=true)
+    assert_clean_tester(t, "sheet-compact-stepped")
+
+    // Verify centered title clears both Back and Close buttons
+    match t.rect_of("Text Size & Contrast Details") {
+      Some((tx, _ty, tw, _th)) => {
+        let title_cx = tx + tw * 0.5
+        let dlg_cx = dlg_step.x + dlg_step.w * 0.5
+        debug_assert((title_cx - dlg_cx).abs() < 1.5, "compact stepped title centered: \{title_cx} vs \{dlg_cx}")
+        debug_assert(tx >= back_r.x + back_r.w - 0.5, "stepped title clears Back button")
+        debug_assert(tx + tw <= close_r.x + 0.5, "stepped title clears Close button")
+      }
+      None => debug_assert(false, "compact stepped title drawn")
+    }
+
+    // 3. Docked Large detent keeps 38pt top corner and both 44pt buttons at exact 16pt inset
+    exp.set(true)
+    t.frame()
+    t.run_shown(springs_out)
+    let dlg_docked = require_drawn(t, "Text Size & Contrast Details", view::Role::Dialog)
+    let back_d = require_drawn(t, "Back", view::Role::Button)
+    let close_d = require_drawn(t, "Close", view::Role::Button)
+    debug_assert((back_d.x - dlg_docked.x - ovl_sheet_compact_hdr_pad).abs() < 0.8, "docked Back x == 16pt")
+    debug_assert((back_d.y - dlg_docked.y - ovl_sheet_compact_hdr_pad).abs() < 0.8, "docked Back y == 16pt")
+    debug_assert((dlg_docked.x + dlg_docked.w - (close_d.x + close_d.w) - ovl_sheet_compact_hdr_pad).abs() < 0.8, "docked Close right == 16pt")
+    debug_assert((close_d.y - dlg_docked.y - ovl_sheet_compact_hdr_pad).abs() < 0.8, "docked Close y == 16pt")
+    let cf_docked = t.corner_faults()
+    debug_assert(cf_docked.length() == 0, "compact docked stepped zero corner faults: \{cf_docked.length()}")
+    assert_no_nested_glass(t, label="sheet-compact-stepped-docked", allow_large_overlay=true)
+
+    // 4. Tapping Back returns to root and unmounts both Back and Close cleanly
+    t.tap(back_d.x + back_d.w * 0.5, back_d.y + back_d.h * 0.5)
+    t.run_shown(springs_out)
+    debug_assert(step.get() == 0, "tapping Back decrements step to 0")
+    debug_assert(open.get(), "tapping Back keeps sheet open")
+    debug_assert(t.drawn_by_name("Back", role=view::Role::Button).is_none(), "Back unmounts after returning to root")
+    debug_assert(t.drawn_by_name("Close", role=view::Role::Button).is_none(), "Close unmounts after returning to root")
+
+    // 5. Stepping again and tapping Close dismisses the entire sheet
+    step.set(1)
+    t.frame()
+    t.run_shown(springs_out)
+    let close_end = require_drawn(t, "Close", view::Role::Button)
+    t.tap(close_end.x + close_end.w * 0.5, close_end.y + close_end.h * 0.5)
+    t.run_shown(springs_out)
+    debug_assert(!open.get(), "tapping stepped Close dismisses sheet")
+    t.dispose()
+  }
+
+  // 5b. Compact 390pt root sheet dismissal via Escape key and via grabber downward drag (> 80pt)
+  let open_esc = signals::signal(true)
+  let t_esc = lg_case(
+    fn(page : view::View) -> Unit {
+      let _ = liquid_sheet_node(
+        page,
+        fn() { open_esc.get() },
+        fn() -> Unit { open_esc.set(false) },
+        fn() { "Compact Escape Root" },
+        fn(b : view::View) -> Unit {
+          let _ = b.box(fn(w : view::View) -> Unit { let _ = w.words(view::Live::Is("Body"), look=words_at(ovl_type_body)) })
+        },
+        width=390.0,
+      )
+    },
+    dark=false,
+    w=390.0,
+    h=720.0,
+  )
+  t_esc.run_shown(springs_out)
+  debug_assert(t_esc.drawn_by_name("Close", role=view::Role::Button).is_none(), "390pt escape root hides Close")
+  debug_assert(t_esc.drawn_by_name("Back", role=view::Role::Button).is_none(), "390pt escape root hides Back")
+  t_esc.key(ui::key_escape)
+  t_esc.run_shown(springs_out)
+  debug_assert(!open_esc.get(), "Escape dismisses compact 390pt root sheet")
+  t_esc.dispose()
+
+  let open_drag = signals::signal(true)
+  let t_drag = lg_case(
+    fn(page : view::View) -> Unit {
+      let _ = liquid_sheet_node(
+        page,
+        fn() { open_drag.get() },
+        fn() -> Unit { open_drag.set(false) },
+        fn() { "Compact Drag Root" },
+        fn(b : view::View) -> Unit {
+          let _ = b.box(fn(w : view::View) -> Unit { let _ = w.words(view::Live::Is("Body"), look=words_at(ovl_type_body)) })
+        },
+        width=390.0,
+        detents=true,
+      )
+    },
+    dark=false,
+    w=390.0,
+    h=720.0,
+  )
+  t_drag.run_shown(springs_out)
+  let r_drag = require_drawn(t_drag, "Compact Drag Root", view::Role::Dialog)
+  debug_assert(t_drag.drawn_by_name("Close", role=view::Role::Button).is_none(), "390pt drag root hides Close")
+  let hx = r_drag.x + r_drag.w * 0.5
+  let hy = r_drag.y + 36.0
+  t_drag.drag(hx, hy, hx, hy + 130.0, steps=6)
+  t_drag.run_shown(springs_out)
+  debug_assert(!open_drag.get(), "grabber drag down > 80pt dismisses compact 390pt root sheet")
+  t_drag.dispose()
+
+  // 6. Compact 320pt narrow root sheet: outside scrim tap closes it cleanly; JSX <Sheet> forwards on_back/can_back_by
+  let open_narrow = signals::signal(true)
+  let step_narrow = signals::signal(0)
+  let tn = lg_case(
+    fn(page : view::View) -> Unit {
+      let _ = Sheet(
+        page,
+        open_by=fn() { open_narrow.get() },
+        on_close=fn() -> Unit { open_narrow.set(false) },
+        title_by=fn() { if step_narrow.get() == 0 { "Share" } else { "Very Long Stepped Title Wrapping On 320pt Phone" } },
+        on_back=fn() -> Unit { step_narrow.set(0) },
+        can_back_by=fn() -> Bool { step_narrow.get() > 0 },
+        width=320.0,
+        children=fn(b : view::View) -> Unit {
+          let _ = b.box(fn(w : view::View) -> Unit { let _ = w.words(view::Live::Is("Body"), look=words_at(ovl_type_body)) })
+        },
+      )
+    },
+    dark=false,
+    w=320.0,
+    h=640.0,
+  )
+  tn.run_shown(springs_out)
+  debug_assert(tn.drawn_by_name("Close", role=view::Role::Button).is_none(), "320pt JSX root Sheet hides Close")
+  debug_assert(tn.drawn_by_name("Back", role=view::Role::Button).is_none(), "320pt JSX root Sheet hides Back")
+  step_narrow.set(1)
+  tn.frame()
+  tn.run_shown(springs_out)
+  let dlg_320 = require_drawn(tn, "Very Long Stepped Title Wrapping On 320pt Phone", view::Role::Dialog)
+  let back_320 = require_drawn(tn, "Back", view::Role::Button)
+  let close_320 = require_drawn(tn, "Close", view::Role::Button)
+  // Corner keys stay pinned to top (16pt) aligned with the first line of the wrapped title
+  debug_assert((back_320.y - dlg_320.y - ovl_sheet_compact_hdr_pad).abs() < 0.8, "320pt wrapped title Back stays at y=16pt")
+  debug_assert((close_320.y - dlg_320.y - ovl_sheet_compact_hdr_pad).abs() < 0.8, "320pt wrapped title Close stays at y=16pt")
+  match tn.rect_of("Very Long Stepped Title Wrapping On 320pt Phone") {
+    Some((_tx, ty, _tw, th)) => {
+      debug_assert(th > 30.0, "320pt title wraps to multiple lines, got h=\{th}")
+      debug_assert(ty >= back_320.y && ty <= back_320.y + back_320.h, "first line of wrapped title aligns within 44pt corner button band")
+    }
+    None => debug_assert(false, "320pt wrapped title drawn")
+  }
+  assert_clean_tester(tn, "sheet-320-stepped-wrap")
+  step_narrow.set(0)
+  tn.frame()
+  tn.run_shown(springs_out)
+  // Tap scrim above root sheet to dismiss
+  tn.tap(160.0, 20.0)
+  tn.run_shown(springs_out)
+  debug_assert(!open_narrow.get(), "outside scrim tap dismisses compact root sheet")
+  tn.dispose()
+
+  // 7. Wide desktop (900x700): root keeps Close (no Back), stepped shows both Back and Close
+  let open_w = signals::signal(true)
+  let step_w = signals::signal(0)
+  let tw = lg_case(
+    fn(page : view::View) -> Unit {
+      let _ = liquid_sheet_node(
+        page,
+        fn() { open_w.get() },
+        fn() -> Unit { open_w.set(false) },
+        fn() { "Desktop Sheet" },
+        fn(b : view::View) -> Unit {
+          let _ = b.box(fn(w : view::View) -> Unit { let _ = w.words(view::Live::Is("Wide body"), look=words_at(ovl_type_body)) })
+        },
+        on_back=fn() -> Unit { step_w.set(0) },
+        can_back=fn() -> Bool { step_w.get() > 0 },
+      )
+    },
+    dark=false,
+    w=900.0,
+    h=700.0,
+  )
+  tw.run_shown(springs_out)
+  require_drawn(tw, "Close", view::Role::Button)
+  debug_assert(tw.drawn_by_name("Back", role=view::Role::Button).is_none(), "wide root sheet hides Back")
+  step_w.set(1)
+  tw.frame()
+  tw.run_shown(springs_out)
+  let wb = require_drawn(tw, "Back", view::Role::Button)
+  require_drawn(tw, "Close", view::Role::Button)
+  assert_clean_tester(tw, "sheet-wide-stepped")
+  tw.tap(wb.x + wb.w * 0.5, wb.y + wb.h * 0.5)
+  tw.run_shown(springs_out)
+  debug_assert(step_w.get() == 0, "wide stepped Back returns to root")
+  debug_assert(tw.drawn_by_name("Back", role=view::Role::Button).is_none(), "wide Back hides at root")
+  require_drawn(tw, "Close", view::Role::Button)
+  tw.dispose()
+
+  // 8. Compact floating sheet with footer uses 16pt concentric pad (38 - 16 == 22pt pill, 0 corner_faults)
+  //    while wide floating sheet footer preserves 12pt pad (27 - 12 == 15pt pill, 0 corner_faults)
+  let tf_compact = lg_case(
+    fn(page : view::View) -> Unit {
+      let _ = liquid_sheet_node(
+        page,
+        fn() { true },
+        fn() -> Unit { () },
+        fn() { "Confirm Action" },
+        fn(b : view::View) -> Unit {
+          let _ = b.box(fn(w : view::View) -> Unit { let _ = w.words(view::Live::Is("Compact footer body"), look=words_at(ovl_type_body)) })
+        },
+        footer=fn(ft : view::View) -> Unit {
+          let _ = liquid_button_node(ft, fn() { "Continue" }, fn() -> Unit { () }, height=ovl_sheet_compact_btn_size, flat=true)
+        },
+        width=390.0,
+      )
+    },
+    dark=false,
+    w=390.0,
+    h=720.0,
+  )
+  tf_compact.run_shown(springs_out)
+  let cf_fc = tf_compact.corner_faults()
+  debug_assert(cf_fc.length() == 0, "compact floating sheet footer 44pt pill zero corner faults: \{cf_fc.length()}")
+  assert_no_nested_glass(tf_compact, label="sheet-compact-footer", allow_large_overlay=true)
+  tf_compact.dispose()
+
+  let tf_wide = lg_case(
+    fn(page : view::View) -> Unit {
+      let _ = liquid_sheet_node(
+        page,
+        fn() { true },
+        fn() -> Unit { () },
+        fn() { "Confirm Action" },
+        fn(b : view::View) -> Unit {
+          let _ = b.box(fn(w : view::View) -> Unit { let _ = w.words(view::Live::Is("Wide footer body"), look=words_at(ovl_type_body)) })
+        },
+        footer=fn(ft : view::View) -> Unit {
+          let _ = liquid_button_node(ft, fn() { "Continue" }, fn() -> Unit { () }, height=button_h, flat=true)
+        },
+      )
+    },
+    dark=false,
+    w=900.0,
+    h=700.0,
+  )
+  tf_wide.run_shown(springs_out)
+  let cf_fw = tf_wide.corner_faults()
+  debug_assert(cf_fw.length() == 0, "wide floating sheet footer 30pt pill zero corner faults: \{cf_fw.length()}")
+  assert_no_nested_glass(tf_wide, label="sheet-wide-footer")
+  tf_wide.dispose()
+  set_dark(None)
+}

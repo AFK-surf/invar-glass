@@ -1,0 +1,782 @@
+// Design tokens, glass recipes, geometry constants and pure vector icon shapes for the
+// controls & inputs family (Track A: icon button, button group, segmented control, text field,
+// search bar, checkbox, radio group, stepper, chip, badge, count badge).
+// All private items are prefixed with `ctrl_` to avoid symbol collisions across tracks.
+
+import "dmath"
+import "paint"
+import "ui"
+
+// ---------------------------------------------------------------------------
+// Button sizes (pt)
+// ---------------------------------------------------------------------------
+
+let ctrl_btn_sm : Double = 26.0
+let ctrl_btn_md : Double = 30.0
+let ctrl_btn_lg : Double = 36.0
+let ctrl_group_pad : Double = 3.0
+let ctrl_group_item_gap : Double = 2.0
+let ctrl_divider_ratio : Double = 0.48
+/// A checkbox's or a radio's own outline: an interactive box's border, kept at 1pt.
+let ctrl_check_border_w : Double = 1.0
+
+// ---------------------------------------------------------------------------
+// Segmented control sizes (pt)
+// ---------------------------------------------------------------------------
+
+let ctrl_seg_pad : Double = 2.5
+let ctrl_seg_held_scale : Double = 1.15
+let ctrl_seg_max_grow_x : Double = 24.0
+let ctrl_seg_px : Double = 10.0
+
+// ---------------------------------------------------------------------------
+// Input & search bar sizes (pt)
+// ---------------------------------------------------------------------------
+
+let ctrl_input_h : Double = 32.0
+let ctrl_input_r : Double = 16.0
+let ctrl_input_px : Double = 11.0
+let ctrl_input_gap : Double = 7.0
+let ctrl_field_gap : Double = 5.0
+let ctrl_clear_size : Double = 18.0
+let ctrl_clear_icon_size : Double = 10.0
+let ctrl_search_icon_size : Double = 14.0
+let ctrl_search_trailing_gap : Double = 8.0
+
+// ---------------------------------------------------------------------------
+// Selection controls sizes (pt)
+// ---------------------------------------------------------------------------
+
+let ctrl_check_size : Double = 16.0
+let ctrl_check_radius : Double = 4.5
+let ctrl_check_gap : Double = 8.0
+let ctrl_radio_size : Double = 16.0
+let ctrl_radio_dot : Double = 6.5
+let ctrl_radio_row_gap : Double = 14.0
+let ctrl_radio_col_gap : Double = 9.0
+let ctrl_stepper_h : Double = 32.0
+let ctrl_stepper_btn_w : Double = 38.0
+let ctrl_stepper_gap : Double = 8.0
+let ctrl_stepper_val_min_w : Double = 26.0
+let ctrl_stepper_icon_size : Double = 12.0
+let ctrl_chip_h : Double = 32.0
+
+/// The least press target of a control, as `ui::room_least` has it for the native input (a finger's 44 on a phone, a
+/// keyboard and mouse's 36): what is drawn smaller takes presses this far round it, laid out at its own size (negative
+/// margins), so only where a press lands moves, not what is drawn.
+fn ctrl_hit_least() -> Double {
+  ui::room_least()
+}
+
+/// A slider's frame, 36pt tall whatever the input: the pointer's press area (a keyboard and mouse's room). Under a
+/// finger the frame takes no press at all, only the thumb's reach does (`View::takes`, `slider_touch_reach`), so the
+/// frame stays out of the way of what lies above and below it.
+let ctrl_slider_frame_h : Double = 36.0
+
+/// The least width a chip's face is drawn at (36pt), whatever the input: its press room grows only up and down.
+let ctrl_chip_min_w : Double = 36.0
+let ctrl_chip_r : Double = 16.0
+let ctrl_chip_px : Double = 12.0
+let ctrl_chip_pad_rm : Double = 5.0
+let ctrl_chip_rm_size : Double = 22.0
+let ctrl_chip_gap : Double = 5.0
+let ctrl_badge_h : Double = 20.0
+let ctrl_badge_r : Double = 10.0
+let ctrl_badge_px : Double = 8.0
+let ctrl_badge_gap : Double = 5.0
+let ctrl_badge_dot : Double = 5.5
+let ctrl_count_h : Double = 18.0
+let ctrl_count_r : Double = 9.0
+let ctrl_count_px : Double = 5.5
+
+// ---------------------------------------------------------------------------
+// Focus, opacity & typography
+// ---------------------------------------------------------------------------
+
+let ctrl_focus_outset : Double = 3.0
+let ctrl_focus_w : Double = 2.0
+let ctrl_disabled_alpha : Double = 0.45
+let ctrl_press_glow_alpha : Double = 0.14
+let ctrl_hover_alpha : Double = 0.08
+let ctrl_type_body : Double = 13.5
+let ctrl_type_label : Double = 13.0
+let ctrl_type_caption : Double = 12.0
+let ctrl_type_chip : Double = 13.0
+let ctrl_type_seg : Double = 12.5
+let ctrl_type_badge : Double = 11.5
+let ctrl_type_count : Double = 10.5
+let ctrl_weight_semibold : Int = 600
+
+// ---------------------------------------------------------------------------
+// Colours (light & dark, WCAG >= 4.5:1 verified against solid fallbacks)
+// ---------------------------------------------------------------------------
+
+fn ctrl_hover_ink(d : Bool) -> Int64 {
+  if d { white } else { black }
+}
+
+fn ctrl_divider_ink(d : Bool) -> Int64 {
+  if d { 0xFFFFFF29L } else { 0x0000001FL }
+}
+
+fn ctrl_muted_ink(d : Bool) -> Int64 {
+  if d { 0xC8C8CEFFL } else { 0x1C1C1EFFL }
+}
+
+fn ctrl_placeholder_ink(d : Bool) -> Int64 {
+  if d { 0x8E8E93FFL } else { 0x6E6E73FFL }
+}
+
+fn ctrl_clear_bg(d : Bool) -> Int64 {
+  if d { 0xFFFFFF29L } else { 0x0000001CL }
+}
+
+fn ctrl_clear_ink(d : Bool) -> Int64 {
+  if d { 0xF2F2F7FFL } else { 0x3A3A3CFFL }
+}
+
+fn ctrl_danger_ink(d : Bool) -> Int64 {
+  if d { 0xFF6961FFL } else { 0xB42318FFL }
+}
+
+/// Native iOS 27.0 lifted opaque pill fill at rest for segmented controls
+/// (pure white in Light, lifted medium grey `0x68686EFF` in Dark matching native `(105..111)`).
+/// Resting pills use zero border and zero shadow in both themes.
+fn ctrl_seg_thumb_idle(d : Bool) -> Int64 {
+  if d { 0x68686EFFL } else { 0xFFFFFFFFL }
+}
+
+fn ctrl_seg_inactive_ink(d : Bool) -> Int64 {
+  if d { 0xFFFFFFFFL } else { 0x000000FFL }
+}
+
+fn ctrl_check_border_ink(d : Bool) -> Int64 {
+  if d { 0xFFFFFF4DL } else { 0x00000038L }
+}
+
+/// Unified Apple Content Layer recessed track fill (`TextField` well).
+fn ctrl_recessed_fill(d : Bool) -> Int64 {
+  if d { 0xFFFFFF14L } else { 0x0000000FL }
+}
+
+/// Native iOS 27 `tertiarySystemFill` track fill for flat `Segmented` controls over Light/Dark cards.
+fn ctrl_seg_flat_track_fill(d : Bool) -> Int64 {
+  if d { 0x7878803DL } else { 0x7878801FL }
+}
+
+/// Unified Apple Content Layer recessed track 0.5pt hairline edge.
+fn ctrl_recessed_edge(d : Bool) -> (Double, Int64) {
+  if d { (hairline_w, 0xFFFFFF16L) } else { (hairline_w, 0x00000010L) }
+}
+
+/// Unified Apple Content Layer tactile solid control fill (`Button` / `Chip` unselected / `Stepper` / `Select`).
+fn ctrl_flat_fill(d : Bool) -> Int64 {
+  if d { 0xFFFFFF1AL } else { 0x0000000EL }
+}
+
+/// Unified Apple Content Layer tactile solid control 0.5pt hairline edge.
+fn ctrl_flat_edge(d : Bool) -> (Double, Int64) {
+  if d { (0.5, 0xFFFFFF24L) } else { (0.5, 0x00000018L) }
+}
+
+/// Unified Apple Content Layer solid control hover tint overlay.
+fn ctrl_flat_hover(d : Bool) -> Int64 {
+  if d { 0xFFFFFF14L } else { 0x0000000CL }
+}
+
+/// Unified Apple Content Layer solid control press tint overlay.
+fn ctrl_flat_press(d : Bool) -> Int64 {
+  if d { 0xFFFFFF22L } else { 0x00000016L }
+}
+
+/// Unified Apple Content Layer selected / prominent accent fill (`surface().accent`, pure white ink).
+fn ctrl_flat_selected_fill(d : Bool) -> Int64 {
+  surface_for(d).accent
+}
+
+fn ctrl_chip_selected_tint(d : Bool) -> Int64 {
+  if d { 0x0066D6FFL } else { 0x0058CCFFL }
+}
+
+/// Semantic tone palette for `liquid_badge_node`: (translucent_pill_bg, solid_bg, fg_ink, dot_ink).
+fn ctrl_badge_palette(tone : LiquidTone, d : Bool) -> (Int64, Int64, Int64, Int64) {
+  match tone {
+    Neutral =>
+    if d {
+      (0x28282E9EL, 0x242428FFL, 0xF2F2F7FFL, 0xAEAEB2FFL)
+    } else {
+      (0xFFFFFFB8L, 0xF2F2F7FFL, 0x1C1C1EFFL, 0x6E6E73FFL)
+    }
+    Accent =>
+    if d {
+      (0x0E2E529EL, 0x132842FFL, 0x7CC4FFFFL, 0x4DA6FFFFL)
+    } else {
+      (0xE6F1FFC4L, 0xE6F1FFFFL, 0x004099FFL, 0x0070F3FFL)
+    }
+    Success =>
+    if d {
+      (0x0F331E9EL, 0x112E1CFFL, 0x6CE38DFFL, 0x34C759FFL)
+    } else {
+      (0xE6F7EBC4L, 0xE6F7EBFFL, 0x0B5320FFL, 0x248A3DFFL)
+    }
+    Warning =>
+    if d {
+      (0x3B290A9EL, 0x33240DFFL, 0xFFCC66FFL, 0xFF9F0AFFL)
+    } else {
+      (0xFFF4E0C4L, 0xFFF4E0FFL, 0x6E3B00FFL, 0xD97706FFL)
+    }
+    Danger =>
+    if d {
+      (0x4216199EL, 0x3B1618FFL, 0xFF8A8AFFL, 0xFF453AFFL)
+    } else {
+      (0xFFEBEBC4L, 0xFFEBEBFFL, 0x981B12FFL, 0xD92D20FFL)
+    }
+  }
+}
+
+/// Semantic tone palette for `liquid_count_badge_node`: (glass_tint, solid_bg, fg_ink).
+fn ctrl_count_palette(tone : LiquidTone, d : Bool) -> (Int64, Int64, Int64) {
+  match tone {
+    Neutral =>
+    if d {
+      (0x48484EE0L, 0x48484EFFL, white)
+    } else {
+      (0x48484AE0L, 0x48484AFFL, white)
+    }
+    Accent => (0x0058CCE0L, 0x0058CCFFL, white)
+    Success => (0x197B30E0L, 0x197B30FFL, white)
+    Warning => (0x9A5B00E0L, 0x9A5B00FFL, white)
+    Danger => (0xC92A2AE0L, 0xC92A2AFFL, white)
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Content-layer fills & hairlines (glass materials live in `materials.pion`)
+// ---------------------------------------------------------------------------
+
+/// Content-layer checkbox/radio fill colour (zero `Glass::liquid` so forms nest safely inside sheets & lists).
+fn ctrl_check_bg(filled : Bool, tint : Int64, d : Bool) -> Int64 {
+  if filled {
+    if tint != clear { tint } else { ctrl_chip_selected_tint(d) }
+  } else if d {
+    0xFFFFFF18L
+  } else {
+    0xFFFFFFC8L
+  }
+}
+
+/// Subtle 0.5pt hairline edge for content-layer semantic badges.
+fn ctrl_badge_edge_ink(d : Bool) -> Int64 {
+  if d { 0xFFFFFF24L } else { 0x00000018L }
+}
+
+let ctrl_badge_edge_w : Double = 0.5
+
+// ---------------------------------------------------------------------------
+// Pure vector icon shapes (paint::shape_of)
+// ---------------------------------------------------------------------------
+
+/// Vector `×` icon centered in a `size × size` box.
+fn ctrl_close_shapes(size : Double, ink : Int64) -> Array[paint::Shape] {
+  let m = size * 0.28
+  let hi = size - m
+  let w = clamp(size * 0.14, 1.4, 2.2)
+  [
+    paint::shape_of([([m, m, hi, hi], false)], stroke=ink, width=w),
+    paint::shape_of([([hi, m, m, hi], false)], stroke=ink, width=w),
+  ]
+}
+
+/// Vector magnifying glass icon centered in a `size × size` box.
+fn ctrl_search_shapes(size : Double, ink : Int64) -> Array[paint::Shape] {
+  let cx = size * 0.43
+  let cy = size * 0.43
+  let r = size * 0.27
+  let steps = 20
+  let ring : Array[Double] = []
+  let two_pi = 6.283185307179586
+  let mut i = 0
+  while i < steps {
+    let a = two_pi * i.to_double() / steps.to_double()
+    ring.push(cx + r * dmath::cos(a))
+    ring.push(cy + r * dmath::sin(a))
+    i += 1
+  }
+  let diag = r * 0.7071067811865476
+  let hx0 = cx + diag
+  let hy0 = cy + diag
+  let hx1 = size * 0.85
+  let hy1 = size * 0.85
+  let w = clamp(size * 0.11, 1.4, 2.0)
+  [
+    paint::shape_of([(ring, true)], stroke=ink, width=w),
+    paint::shape_of([([hx0, hy0, hx1, hy1], false)], stroke=ink, width=w),
+  ]
+}
+
+/// Vector checkmark icon centered in a `size × size` box.
+fn ctrl_check_shapes(size : Double, ink : Int64) -> Array[paint::Shape] {
+  let pts : Array[Double] = [
+    size * 0.24,
+    size * 0.52,
+    size * 0.43,
+    size * 0.71,
+    size * 0.78,
+    size * 0.30,
+  ]
+  [paint::shape_of([(pts, false)], stroke=ink, width=clamp(size * 0.11, 1.8, 2.4))]
+}
+
+/// Vector minus/indeterminate dash icon centered in a `size × size` box.
+fn ctrl_minus_shapes(size : Double, ink : Int64) -> Array[paint::Shape] {
+  let y = size * 0.5
+  let pts : Array[Double] = [size * 0.24, y, size * 0.76, y]
+  [paint::shape_of([(pts, false)], stroke=ink, width=clamp(size * 0.12, 1.6, 2.2))]
+}
+
+/// Vector plus icon centered in a `size × size` box.
+fn ctrl_plus_shapes(size : Double, ink : Int64) -> Array[paint::Shape] {
+  let c = size * 0.5
+  let lo = size * 0.22
+  let hi = size * 0.78
+  let w = clamp(size * 0.12, 1.6, 2.2)
+  [
+    paint::shape_of([([lo, c, hi, c], false)], stroke=ink, width=w),
+    paint::shape_of([([c, lo, c, hi], false)], stroke=ink, width=w),
+  ]
+}
+
+// ---------------------------------------------------------------------------
+// Calibrated Liquid Glass optical recipes & control shadows
+// ---------------------------------------------------------------------------
+
+/// Subtle outside-only shadow for floating glass controls, pills, and islands for an explicit `dark` flag.
+pub fn glass_control_shadow_for(d : Bool) -> (Double, Double, Int64) {
+  if d { (6.0, 2.0, 0x00000038L) } else { (5.0, 2.0, 0x00000010L) }
+}
+
+/// Subtle outside-only shadow for floating glass controls, pills, and islands.
+pub fn glass_control_shadow() -> (Double, Double, Int64) {
+  glass_control_shadow_for(is_dark())
+}
+
+/// Theme-adaptive 0.5pt hairline edge for solid-glass fallback mode for an explicit `dark` flag.
+pub fn liquid_solid_edge_for(d : Bool) -> (Double, Int64) {
+  if d { (0.5, 0xFFFFFF26L) } else { (0.5, 0x0000001CL) }
+}
+
+/// Theme-adaptive 0.5pt hairline edge for solid-glass fallback mode.
+pub fn liquid_solid_edge() -> (Double, Int64) {
+  liquid_solid_edge_for(is_dark())
+}
+
+/// Theme-adaptive press overlay ink over translucent glass: luminous white highlight over real GPU liquid glass
+/// in both Light and Dark modes (matching `.glassEffect(.interactive())` with zero grey veil), falling back
+/// to subtle dark contrast ink in Light mode when `solid=true` disables the GPU spot highlight.
+pub fn liquid_press_ink(solid~ : Bool = false, dark? : Bool) -> Int64 {
+  let d = resolve_dark(dark)
+  if !solid {
+    if d { 0xFFFFFF38L } else { 0xFFFFFF4CL }
+  } else if d {
+    0xFFFFFF38L
+  } else {
+    0x00000018L
+  }
+}
+
+fn mix_toward_black(amount : Double, c : Int64) -> Int64 {
+  let keep = 1.0 - clamp(amount, 0.0, 1.0)
+  let ch = fn(shift : Int) -> Int64 {
+    let v = (((c >> shift) & 0xFFL).to_double() * keep).round().to_int64()
+    if v < 0L { 0L } else if v > 255L { 255L } else { v }
+  }
+  (ch(24) << 24) | (ch(16) << 16) | (ch(8) << 8) | 0xFFL
+}
+
+/// Native `.glassProminent` accent fill: preserves vivid system blue (`#0088FF` / `#0091FF`) by default,
+/// and optionally darkens to WCAG AA (`>= 4.6:1`) against pure white when `high_contrast=true`.
+pub fn prominent_accent_fill(accent : Int64, high_contrast~ : Bool = false, dark? : Bool) -> Int64 {
+  let opaque = (accent & 0xFFFFFF00L) | 0xFFL
+  if !high_contrast {
+    return opaque
+  }
+  let card = if resolve_dark(dark) { 0x1C1C1EFFL } else { 0xFFFFFFFFL }
+  let ok = fn(c : Int64) -> Bool {
+    ui::contrast_ratio(white, c) >= 4.6 && ui::contrast_ratio(white, over(card, alpha(c, 0.85))) >= 4.6
+  }
+  if ok(opaque) {
+    return opaque
+  }
+  let mut lo = 0.0
+  let mut hi = 0.65
+  let mut i = 0
+  while i < 10 {
+    let mid = (lo + hi) * 0.5
+    if ok(mix_toward_black(mid, opaque)) {
+      hi = mid
+    } else {
+      lo = mid
+    }
+    i += 1
+  }
+  mix_toward_black(hi, opaque)
+}
+
+/// Prominent accented iOS 26/27 Liquid Glass recipe (`.glassProminent`) with vivid 85% accent tint,
+/// crisp bevel refraction, specular rim, micro chromatic dispersion, and touch-tracked GPU `spot`.
+pub fn liquid_prominent_glass(
+  accent~ : Int64,
+  spot? : (Double, Double),
+  solid~ : Int64 = clear,
+  sharing~ : Bool = false,
+) -> paint::Glass {
+  let sol = if solid != clear { solid } else { accent }
+  maybe_sharing(
+    paint::Glass::liquid(
+      blur=2.0,
+      tint=alpha(accent, 0.85),
+      solid=sol,
+      saturation=1.15,
+      rim=0.72,
+      bezel=16.0,
+      refraction=22.0,
+      chroma=0.06,
+      merge=0.0,
+      adaptive=false,
+      spot=spot,
+    ),
+    sharing,
+  )
+}
+
+fn maybe_sharing(g : paint::Glass, sharing : Bool) -> paint::Glass {
+  if sharing { g.sharing() } else { g }
+}
+
+fn dmax(a : Double, b : Double) -> Double {
+  if a > b { a } else { b }
+}
+
+fn dmin(a : Double, b : Double) -> Double {
+  if a < b { a } else { b }
+}
+
+/// Calibrated Liquid Glass recipe for floating controls (buttons, icon buttons, chips, steppers).
+pub fn liquid_control_glass(
+  tint~ : Int64 = clear,
+  surface~ : Int64 = clear,
+  bezel~ : Double = 18.0,
+  refraction~ : Double = 22.0,
+  blur~ : Double = 1.2,
+  spot? : (Double, Double),
+  sharing~ : Bool = false,
+  dark? : Bool,
+) -> paint::Glass {
+  let d = resolve_dark(dark)
+  let tinted = tint != clear
+  let glass_tint = if tinted {
+    alpha(tint, 0.78)
+  } else if d {
+    0x20202067L
+  } else {
+    0xFDFCFD67L
+  }
+  let solid = if tinted {
+    tint
+  } else if surface != clear {
+    over(colors_for(d).dialog_container, surface)
+  } else if d {
+    0x1E1F24FFL
+  } else {
+    0xFAFAFAFFL
+  }
+  maybe_sharing(
+    paint::Glass::liquid(
+      blur=blur,
+      tint=glass_tint,
+      solid=solid,
+      saturation=1.0,
+      rim=0.6,
+      bezel=bezel,
+      refraction=refraction,
+      chroma=0.06,
+      merge=0.0,
+      adaptive=false,
+      spot=spot,
+    ),
+    sharing,
+  )
+}
+
+/// Translucent Liquid Glass for floating top-bar action pills (36–40pt tall), sharing capture by default.
+pub fn liquid_bar_pill_glass(
+  spot? : (Double, Double),
+  solid~ : Int64 = clear,
+  sharing~ : Bool = true,
+  adaptive~ : Bool = false,
+  dark? : Bool,
+) -> paint::Glass {
+  let d = resolve_dark(dark)
+  let tint = if d { 0x20202067L } else { 0xFDFCFD67L }
+  let sol = if solid != clear {
+    solid
+  } else if d {
+    0x1E1F24FFL
+  } else {
+    0xFAFAFAFFL
+  }
+  maybe_sharing(
+    paint::Glass::liquid(
+      blur=1.2,
+      tint=tint,
+      solid=sol,
+      saturation=1.0,
+      rim=0.6,
+      bezel=14.0,
+      refraction=20.0,
+      chroma=0.06,
+      merge=0.0,
+      adaptive=adaptive,
+      spot=spot,
+    ),
+    sharing,
+  )
+}
+
+/// Floating adaptive Liquid Glass capsule (e.g. composer / floating island over scrolling content).
+pub fn liquid_floating_glass(
+  tint? : Int64,
+  solid~ : Int64 = clear,
+  spot? : (Double, Double),
+  sharing~ : Bool = false,
+  adaptive~ : Bool = true,
+  dark? : Bool,
+) -> paint::Glass {
+  let d = resolve_dark(dark)
+  let glass_tint = match tint {
+    Some(c) => c
+    None => if d { 0x20202067L } else { 0xFDFCFD67L }
+  }
+  let sol = if solid != clear {
+    solid
+  } else if d {
+    0x1E1F24FFL
+  } else {
+    0xFAFAFAFFL
+  }
+  maybe_sharing(
+    paint::Glass::liquid(
+      blur=1.2,
+      tint=glass_tint,
+      solid=sol,
+      saturation=1.0,
+      rim=0.6,
+      bezel=20.0,
+      refraction=28.0,
+      chroma=0.06,
+      merge=0.0,
+      adaptive=adaptive,
+      spot=spot,
+    ),
+    sharing,
+  )
+}
+
+/// Floating glass with every optical parameter given: for tuning a surface against a reference (an app's glass lab)
+/// before the values become a preset here.
+pub fn liquid_tuned_glass(
+  blur~ : Double,
+  tint~ : Int64,
+  saturation~ : Double,
+  rim~ : Double,
+  bezel~ : Double,
+  refraction~ : Double,
+  chroma~ : Double,
+  adaptive~ : Bool = true,
+) -> paint::Glass {
+  let sol = if is_dark() { 0x1E1F24FFL } else { 0xFAFAFAFFL }
+  paint::Glass::liquid(
+    blur=blur,
+    tint=tint,
+    solid=sol,
+    saturation=saturation,
+    rim=rim,
+    bezel=bezel,
+    refraction=refraction,
+    chroma=chroma,
+    merge=0.0,
+    adaptive=adaptive,
+  )
+}
+
+/// Calibrated regular Liquid Glass for bottom tab bars (56pt controls) with optional capillary merge.
+pub fn liquid_tab_bar_glass(
+  spot? : (Double, Double),
+  merge~ : Double = 0.0,
+  solid~ : Int64 = clear,
+  sharing~ : Bool = false,
+  adaptive~ : Bool = false,
+  dark? : Bool,
+) -> paint::Glass {
+  let d = resolve_dark(dark)
+  let tint = if d { 0x20202067L } else { 0xFDFCFD67L }
+  let sol = if solid != clear {
+    solid
+  } else if d {
+    0x1E1F24FFL
+  } else {
+    0xFAFAFAFFL
+  }
+  maybe_sharing(
+    paint::Glass::liquid(
+      blur=0.60,
+      tint=tint,
+      solid=sol,
+      saturation=1.0,
+      rim=0.65,
+      bezel=20.0,
+      refraction=32.0,
+      chroma=0.06,
+      merge=merge,
+      adaptive=adaptive,
+      spot=spot,
+    ),
+    sharing,
+  )
+}
+
+/// High-translucency desaturated Liquid Glass for floating controls over vivid media / photography.
+pub fn liquid_viewer_clear_glass(
+  spot? : (Double, Double),
+  solid~ : Int64 = clear,
+  sharing~ : Bool = false,
+  dark? : Bool,
+) -> paint::Glass {
+  let d = resolve_dark(dark)
+  let tint = if d { 0x20202067L } else { 0xFDFCFD67L }
+  let sol = if solid != clear {
+    solid
+  } else if d {
+    0x1E1F24FFL
+  } else {
+    0xFAFAFAFFL
+  }
+  maybe_sharing(
+    paint::Glass::liquid(
+      blur=4.0,
+      tint=tint,
+      solid=sol,
+      saturation=0.55,
+      rim=0.70,
+      bezel=9.0,
+      refraction=12.0,
+      chroma=0.06,
+      merge=0.0,
+      adaptive=false,
+      spot=spot,
+    ),
+    sharing,
+  )
+}
+
+/// Dark translucent Liquid Glass for white-ink media viewer capsules with controlled saturation.
+pub fn liquid_viewer_dark_glass(
+  spot? : (Double, Double),
+  solid~ : Int64 = clear,
+  sharing~ : Bool = false,
+) -> paint::Glass {
+  let sol = if solid != clear { solid } else { 0x161618FFL }
+  maybe_sharing(
+    paint::Glass::liquid(
+      blur=4.0,
+      tint=0x20202067L,
+      solid=sol,
+      saturation=0.65,
+      rim=0.65,
+      bezel=9.0,
+      refraction=12.0,
+      chroma=0.06,
+      merge=0.0,
+      adaptive=false,
+      spot=spot,
+    ),
+    sharing,
+  )
+}
+
+pub let tab_lens_dispersion : Double = 0.16
+
+/// Clear lifted Liquid Glass loupe for bottom tab bar selection (`droplet_role = 4`, `zoom = 1.0`).
+/// Keeps `chroma = tab_lens_dispersion` whenever lifted (`p > 0.001`) so the droplet shader stays on
+/// the continuous lifted-lens branch (`rimS = 1`) across the entire `0 -> 1` transition while scaling
+/// refraction, rim lighting, bezel, and glass `strength` smoothly with `press`.
+pub fn liquid_tab_lens_still_glass(
+  press : Double,
+  solid~ : Int64 = clear,
+  sharing~ : Bool = false,
+  dark? : Bool,
+) -> paint::Glass {
+  let p = clamp(press, 0.0, 1.0)
+  let d = resolve_dark(dark)
+  let sol = if solid != clear {
+    solid
+  } else if d {
+    0x242428FFL
+  } else {
+    0xFFFFFFFFL
+  }
+  maybe_sharing(
+    paint::Glass::liquid(
+      blur=0.0,
+      tint=0xFFFFFF00L,
+      solid=sol,
+      saturation=1.0,
+      rim=1.0 * p,
+      bezel=14.0 * p,
+      refraction=13.5 * p,
+      chroma=if p > 0.001 { tab_lens_dispersion } else { 0.0 },
+      merge=0.0,
+      adaptive=false,
+      zoom=1.0,
+      strength=p,
+      droplet_role=4,
+    ),
+    sharing,
+  )
+}
+
+/// Clear lifted Liquid Glass loupe for compact tab bar / segmented control thumbs while held.
+pub fn liquid_tab_lens_glass(
+  press : Double,
+  solid~ : Int64 = clear,
+  sharing~ : Bool = false,
+  droplet_role~ : Int = 4,
+  dark? : Bool,
+) -> paint::Glass {
+  let p = clamp(press, 0.0, 1.0)
+  let d = resolve_dark(dark)
+  let sol = if solid != clear {
+    solid
+  } else if d {
+    0x242428FFL
+  } else {
+    0xFFFFFFFFL
+  }
+  maybe_sharing(
+    paint::Glass::liquid(
+      blur=0.0,
+      tint=0xFFFFFF00L,
+      solid=sol,
+      saturation=1.0,
+      rim=1.0 * p,
+      bezel=14.0 * p,
+      refraction=9.0 * p,
+      chroma=0.0,
+      merge=0.0,
+      adaptive=false,
+      zoom=1.0,
+      droplet_role=droplet_role,
+    ),
+    sharing,
+  )
+}

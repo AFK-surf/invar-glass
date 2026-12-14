@@ -1,0 +1,122 @@
+// Ported from Kyant0/AndroidLiquidGlass (Apache-2.0): catalog/utils/InteractiveHighlight.kt.
+
+import "dmath"
+import "halt"
+import "motion"
+import "signals"
+import "ui"
+import "view"
+
+fn pair_d_eq(a : (Double, Double), b : (Double, Double)) -> Bool {
+  a.0 == b.0 && a.1 == b.1
+}
+
+fn highlight_spring(threshold : Double, ratio~ : Double = 0.5) -> motion::Spec {
+  motion::spring(ratio=ratio, stiffness=300.0, threshold=threshold)
+}
+
+fn press_spring(threshold : Double) -> motion::Spec {
+  highlight_spring(threshold, ratio=1.0)
+}
+
+pub struct InteractiveHighlight {
+  press_w : motion::NodeWay
+  dx : motion::NodeWay
+  dy : motion::NodeWay
+  start : signals::Signal[(Double, Double)]
+  size : signals::Signal[(Double, Double)]
+  node : signals::Ref[Option[view::View]]
+}
+
+pub fn InteractiveHighlight::new() -> InteractiveHighlight {
+  InteractiveHighlight::{
+    press_w: motion::NodeWay::new(0.0),
+    dx: motion::NodeWay::new(0.0),
+    dy: motion::NodeWay::new(0.0),
+    start: signals::signal_by((0.0, 0.0), same=pair_d_eq),
+    size: signals::signal_by((0.0, 0.0), same=pair_d_eq),
+    node: ui::ref_new(None),
+  }
+}
+
+pub fn InteractiveHighlight::attach(self : InteractiveHighlight, n : view::View) -> Unit {
+  self.node.v = Some(n)
+}
+
+fn InteractiveHighlight::at(self : InteractiveHighlight) -> view::View {
+  match self.node.v {
+    Some(n) => n
+    None => halt::saying("liquid-glass: an InteractiveHighlight pressed before it was attached to its node", loc="lg/interactive_highlight.pion")
+  }
+}
+
+pub fn InteractiveHighlight::down(
+  self : InteractiveHighlight,
+  x : Double,
+  y : Double,
+  w : Double,
+  h : Double,
+) -> Unit {
+  let n = self.at()
+  self.start.set((x, y))
+  self.size.set((w, h))
+  self.dx.put(0.0)
+  self.dy.put(0.0)
+  self.press_w.go(n, 1.0, press_spring(0.001))
+}
+
+pub fn InteractiveHighlight::moved(self : InteractiveHighlight, x : Double, y : Double) -> Unit {
+  let (sx, sy) = self.start.untracked()
+  self.dx.put(x - sx)
+  self.dy.put(y - sy)
+}
+
+pub fn InteractiveHighlight::up(self : InteractiveHighlight) -> Unit {
+  let n = self.at()
+  self.press_w.go(n, 0.0, press_spring(0.001))
+  self.dx.go(n, 0.0, highlight_spring(0.5))
+  self.dy.go(n, 0.0, highlight_spring(0.5))
+}
+
+pub fn InteractiveHighlight::pressed(self : InteractiveHighlight, n : view::View) -> Double {
+  self.press_w.shown(n)
+}
+
+pub fn InteractiveHighlight::offset(self : InteractiveHighlight, n : view::View) -> (Double, Double) {
+  (self.dx.shown(n), self.dy.shown(n))
+}
+
+pub fn InteractiveHighlight::spot(
+  self : InteractiveHighlight,
+  n : view::View,
+  w : Double,
+  h : Double,
+) -> (Double, Double) {
+  let (sx, sy) = self.start.get()
+  let (ox, oy) = self.offset(n)
+  (clamp(sx + ox, 0.0, w), clamp(sy + oy, 0.0, h))
+}
+
+pub fn InteractiveHighlight::stretch(self : InteractiveHighlight, n : view::View) -> (Double, Double, Double, Double) {
+  let (w, h) = self.size.get()
+  let p = self.press_w.shown(n)
+  if w <= 0.0 || h <= 0.0 {
+    return (0.0, 0.0, 1.0, 1.0)
+  }
+  let (ox, oy) = self.offset(n)
+  let least = if w < h { w } else { h }
+  let most = if w < h { h } else { w }
+  let scale = lerp(1.0, 1.0 + 4.0 / h, p)
+  let tx = least * tanh(0.05 * ox / least)
+  let ty = least * tanh(0.05 * oy / least)
+  let drag_scale = 4.0 / h
+  let angle = dmath::atan2(oy, ox)
+  let sx = scale + drag_scale * (dmath::cos(angle) * ox / most).abs() * clamp(w / h, 0.0, 1.0)
+  let sy = scale + drag_scale * (dmath::sin(angle) * oy / most).abs() * clamp(h / w, 0.0, 1.0)
+  (tx, ty, sx, sy)
+}
+
+fn tanh(x : Double) -> Double {
+  let e = dmath::exp(2.0 * x)
+  (e - 1.0) / (e + 1.0)
+}

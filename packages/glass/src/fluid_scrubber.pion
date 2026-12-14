@@ -1,0 +1,165 @@
+import "view"
+
+// Fluid Scrubber Track (Apple AVPlayer / Apple Music style): a thumb-free pill track that swells smoothly in place
+// on hover (5pt -> 7.5pt) and press/drag (7.5pt -> 10pt) via paint-layer `ground_drawn` (laid == 0, 0 glass layers).
+// Both buffered and active fill segments nest inside the clipping base track (`track.clips(true)`), which pushes its
+// live `ground_drawn` capsule SDF clip so `fill` and `buffered` stay strictly inside `track_capsule ∩ {x <= w * p}`
+// with exact right-edge accuracy at every progress (including 1% on a 72pt volume bar) and zero vertical overflow.
+
+///|
+/// Visual configuration for `fluid_scrubber_look`, decoupling fluid track/buffered/fill/focus
+/// painting from gesture and media state handling.
+pub struct ScrubberLook {
+  pub rest_h : Double
+  pub hover_h : Double
+  pub active_h : Double
+  pub track_color : () -> Int64
+  pub fill_color : () -> Int64
+  pub buffered : Option[() -> Double]
+  pub buffered_color : Option[() -> Int64]
+  pub focus_shown : Option[() -> Bool]
+  pub focus_color : Option[() -> Int64]
+  pub disabled : () -> Bool
+}
+
+///|
+/// Construct a `ScrubberLook` with Apple AVPlayer-style fluid scrubber defaults (5pt rest, 7.5pt hover, 10pt active).
+pub fn ScrubberLook::new(heights? : (Double, Double, Double), track_color? : () -> Int64, fill_color? : () -> Int64, buffered? : Option[() -> Double], buffered_color? : Option[() -> Int64], focus_shown? : Option[() -> Bool], focus_color? : Option[() -> Int64], disabled? : () -> Bool) -> ScrubberLook {
+  let heights = match heights { Some(v) => v, None => (5.0, 7.5, 10.0) }
+  let track_color = match track_color { Some(v) => v, None => fn() { colors().track } }
+  let fill_color = match fill_color { Some(v) => v, None => fn() { colors().accent } }
+  let buffered = match buffered { Some(v) => v, None => Option::None }
+  let buffered_color = match buffered_color { Some(v) => v, None => Option::None }
+  let focus_shown = match focus_shown { Some(v) => v, None => Option::None }
+  let focus_color = match focus_color { Some(v) => v, None => Option::None }
+  let disabled = match disabled { Some(v) => v, None => fn() { false } }
+
+  let (rest_h, hover_h, active_h) = heights
+  ScrubberLook::{
+    rest_h: rest_h,
+    hover_h: hover_h,
+    active_h: active_h,
+    track_color: track_color,
+    fill_color: fill_color,
+    buffered: buffered,
+    buffered_color: buffered_color,
+    focus_shown: focus_shown,
+    focus_color: focus_color,
+    disabled: disabled,
+  }
+}
+
+///|
+/// Gesture-free fluid scrubber track primitive: renders a thumb-free capsule track, optional full-width
+/// buffered segment, active progress fill, and optional keyboard focus ring. `progress` and `swell`
+/// (0.0 rest, 0.5 hover, 1.0 active) take the painted `@view.View` for FPS invariance and idle skipping.
+/// All thickness changes run in the paint layer (`ground_drawn`) with `laid == 0` and 0 glass layers.
+
+pub fn fluid_scrubber_look(parent : view::View, progress : (view::View) -> Double, swell : (view::View) -> Double, look : ScrubberLook, loc~ : String = "") -> Unit {
+  parent.by_room(loc=loc, fn(inner, room) {
+    inner.alpha(.By(fn() { if (look.disabled)() { 0.5 } else { 1.0 } }), loc="ui/src/glass/fluid_scrubber.pion:60:5-60:125") |> ignore
+    let w = fn() { room.width() }
+    let bh = fn() { room.height().unwrap_or(look.active_h) }
+    let track_h_at = fn(n : view::View) -> Double {
+      let s = clamp(swell(n), 0.0, 1.0)
+      if s <= 0.5 {
+        lerp(look.rest_h, look.hover_h, s * 2.0)
+      } else {
+        lerp(look.hover_h, look.active_h, (s - 0.5) * 2.0)
+      }
+    }
+    // 1. Base capsule track (clips children to its live `ground_drawn` capsule SDF)
+    inner.box(fn(track) {
+      track
+      .over(.Is(true), loc="ui/src/glass/fluid_scrubber.pion:74:7-74:74")
+      .points(.Is(false))
+      .clips(.Is(true), loc="ui/src/glass/fluid_scrubber.pion:76:7-76:75")
+      .width(.By(fn() { Some(w()) }), loc="ui/src/glass/fluid_scrubber.pion:77:7-77:89")
+      .height(.By(fn() { Some(bh()) }), loc="ui/src/glass/fluid_scrubber.pion:78:7-78:91")
+      .ground(.By(look.track_color), loc="ui/src/glass/fluid_scrubber.pion:79:7-79:88")
+      .ground_drawn(.By(fn() {
+        let h = track_h_at(track)
+        let box_h = bh()
+        let cr = h / 2.0
+        view::GroundShape::{ dx: 0.0, dy: (box_h - h) / 2.0, dw: 0.0, dh: h - box_h, corners: Some((cr, cr, cr, cr)) }
+      }), loc="ui/src/glass/fluid_scrubber.pion:80:7-85:61")
+      |> ignore
+      // 2. Optional full-width buffered segment (0% hidden, 100%+ clamped to w(), clipped by track capsule)
+      match look.buffered {
+        Some(buf_fn) =>
+        track.box(fn(buf) {
+          let buf_w = fn() { w() * clamp(buf_fn(), 0.0, 1.0) }
+          buf
+          .over(.Is(true), loc="ui/src/glass/fluid_scrubber.pion:93:11-93:79")
+          .points(.Is(false))
+          .width(.By(fn() { Some(w()) }), loc="ui/src/glass/fluid_scrubber.pion:95:11-95:94")
+          .height(.By(fn() { Some(bh()) }), loc="ui/src/glass/fluid_scrubber.pion:96:11-96:96")
+          .alpha(.By(fn() { if buf_w() <= 0.0 { 0.0 } else { 1.0 } }), loc="ui/src/glass/fluid_scrubber.pion:97:11-97:124")
+          .ground(.By(fn() {
+            match look.buffered_color {
+              Some(f) => f()
+              Option::None => (look.track_color)()
+            }
+          }), loc="ui/src/glass/fluid_scrubber.pion:98:11-103:67")
+          .ground_drawn(.By(fn() {
+            let h = track_h_at(buf)
+            let box_h = bh()
+            view::GroundShape::{ dx: 0.0, dy: (box_h - h) / 2.0, dw: buf_w() - w(), dh: h - box_h, corners: Some((0.0, 0.0, 0.0, 0.0)) }
+          }), loc="ui/src/glass/fluid_scrubber.pion:104:11-108:68")
+          |> ignore
+        }, loc="ui/src/glass/fluid_scrubber.pion:90:9-110:63")
+        |> ignore
+        Option::None => ()
+      }
+      // 3. Active progress fill (full-width 1:1 with progress, clipped by track capsule)
+      track.box(fn(fill) {
+        let fill_w = fn(n : view::View) { w() * clamp(progress(n), 0.0, 1.0) }
+        fill
+        .over(.Is(true), loc="ui/src/glass/fluid_scrubber.pion:118:9-118:78")
+        .points(.Is(false))
+        .adaptive_ink(.Is(true), loc="ui/src/glass/fluid_scrubber.pion:120:9-120:86")
+        .width(.By(fn() { Some(w()) }), loc="ui/src/glass/fluid_scrubber.pion:121:9-121:93")
+        .height(.By(fn() { Some(bh()) }), loc="ui/src/glass/fluid_scrubber.pion:122:9-122:95")
+        .alpha(.By(fn() { if fill_w(fill) <= 0.0 { 0.0 } else { 1.0 } }), loc="ui/src/glass/fluid_scrubber.pion:123:9-123:128")
+        .ground(.By(look.fill_color), loc="ui/src/glass/fluid_scrubber.pion:124:9-124:91")
+        .ground_drawn(.By(fn() {
+          let h = track_h_at(fill)
+          let box_h = bh()
+          view::GroundShape::{ dx: 0.0, dy: (box_h - h) / 2.0, dw: fill_w(fill) - w(), dh: h - box_h, corners: Some((0.0, 0.0, 0.0, 0.0)) }
+        }), loc="ui/src/glass/fluid_scrubber.pion:125:9-129:65")
+        |> ignore
+      }, loc="ui/src/glass/fluid_scrubber.pion:115:7-131:62")
+      |> ignore
+    }, loc="ui/src/glass/fluid_scrubber.pion:72:5-133:59")
+    |> ignore
+    // 4. Optional keyboard focus ring (sibling of track so 2pt outset pill is never clipped by track)
+    match look.focus_shown {
+      Some(shown_fn) =>
+      inner.show(shown_fn, fn(ring) {
+        ring
+        .over(.Is(true), loc="ui/src/glass/fluid_scrubber.pion:140:9-140:78")
+        .points(.Is(false))
+        .width(.By(fn() { Some(w()) }), loc="ui/src/glass/fluid_scrubber.pion:142:9-142:93")
+        .height(.By(fn() { Some(bh()) }), loc="ui/src/glass/fluid_scrubber.pion:143:9-143:95")
+        .edge(.By(fn() {
+          let col = match look.focus_color {
+            Some(f) => f()
+            Option::None => colors().accent
+          }
+          (2.0, col)
+        }), loc="ui/src/glass/fluid_scrubber.pion:144:9-150:65")
+        .ground_drawn(.By(fn() {
+          let h = track_h_at(ring) + 4.0
+          let box_h = bh()
+          let cr = h / 2.0
+          view::GroundShape::{ dx: -2.0, dy: (box_h - h) / 2.0, dw: 4.0, dh: h - box_h, corners: Some((cr, cr, cr, cr)) }
+        }), loc="ui/src/glass/fluid_scrubber.pion:151:9-156:65")
+        |> ignore
+      }, loc="ui/src/glass/fluid_scrubber.pion:138:7-158:62")
+      Option::None => ()
+    }
+  })
+  .fills_across(.Is(true), loc="ui/src/glass/fluid_scrubber.pion:162:3-162:80")
+  .grow(.Is(1.0), loc="ui/src/glass/fluid_scrubber.pion:163:3-163:71")
+  |> ignore
+}

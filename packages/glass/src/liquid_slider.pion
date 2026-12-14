@@ -1,0 +1,822 @@
+import "collections"
+import "dmath"
+import "headless"
+import "paint"
+import "signals"
+import "ui"
+import "view"
+
+// Ported from Kyant0/AndroidLiquidGlass (Apache-2.0): catalog/components/LiquidSlider.kt. A track 6 high across all of
+// its width, a capsule in the track's grey, filled in the accent up to its value; its thumb a white capsule 40 × 24 over
+// it, its middle at the value, held within a quarter of itself of the track's ends. Held, the thumb turns to glass (its
+// white and blur of 8 receding as its lens comes up, 10 deep bending by up to 14, the colours split, its Ambient
+// highlight and its InnerShadow of 4), grows by half again and is squeezed as it goes by how fast (velocity / 10). The
+// thumb is dragged by as much as the finger moves; a tap on the track sends it there as a hand would (pressed, sent,
+// let go). Its keys and a screen reader's steps are the UI runtime's headless slider's.
+//
+// The catalog's lens also sees the track scaled under it (a combined backdrop): the UI runtime's glass sees the track as it is.
+
+///|
+/// The thumb's glass, held `p` (Native iOS 27.0 clear droplet loupe: paraxial bevel refraction, pinchWeight == 0).
+fn slider_glass(p : Double) -> paint::Glass {
+  let p = clamp(p, 0.0, 1.0)
+  paint::Glass::liquid(blur=0.0, tint=0xFFFFFF00L, solid=white, saturation=1.0, rim=1.0 * p, bezel=9.0 * p, refraction=9.0 * p, chroma=0.0, merge=0.0, adaptive=false, zoom=1.0, droplet_role=1)
+}
+
+///|
+/// Where the thumb's left is along a track `w` wide at `progress` (0-1) of it: evenly between its ends so the thumb
+/// never slams into an end clamp mid-spring (`flush`: meeting either end of the track, inset `tw / 2`; non-flush:
+/// overhanging by a quarter of itself at either end, inset `tw / 4`).
+fn slider_thumb_x_for(w : Double, tw : Double, progress : Double, flush : Bool) -> Double {
+  let half = if flush { tw / 2.0 } else { tw / 4.0 }
+  slider_travel_at(w, half, progress) - tw / 2.0
+}
+
+///|
+/// How far past its own top and foot a thumb `thumb_h` high reaches while held (grown; how fast it goes only flattens
+/// it): the room what holds it keeps clear round it, or the thumb is cut where it is held.
+pub fn slider_held_reach(thumb_h : Double) -> Double {
+  thumb_h * (slider_thumb_held_scale - 1.0) / 2.0
+}
+
+///|
+/// Where the middle of a thumb is at `progress` (0-1) of a track `w` wide, `half` in from either end at the ends.
+fn slider_travel_at(w : Double, half : Double, progress : Double) -> Double {
+  let half = dmin(half, w / 2.0)
+  half + (w - 2.0 * half) * clamp(progress, 0.0, 1.0)
+}
+
+///|
+/// Magnetic lean fraction toward the finger while dragging between discrete stops (matching sf-ui stops_node).
+// moved to 00_init_order.pion: slider_stops_lean
+
+///|
+/// Elastic track height growth while held/dragged (0.0: native iOS 27 keeps crisp 6pt track).
+// moved to 00_init_order.pion: slider_track_held_grow
+
+///|
+/// Visual configuration for `liquid_slider_look`, decoupling track/fill/thumb/lens
+/// painting from gesture and value handling.
+pub struct SliderLook {
+  pub track_h : Double
+  pub track_held_grow : Double
+  pub track_inset : Double
+  pub travel_inset : Option[Double]
+  pub thumb_w : Double
+  pub thumb_h : Double
+  pub flush : Bool
+  pub track_color : () -> Int64
+  pub fill_color : Option[() -> Int64]
+  pub track_image : Option[() -> Option[(String, String, Int)]]
+  pub buffered : Option[() -> Double]
+  pub buffered_color : Option[() -> Int64]
+  pub thumb_color : Option[() -> Int64]
+  pub thumb_edge : Option[() -> (Double, Int64)]
+  pub focus_shown : Option[() -> Bool]
+  pub focus_color : Option[() -> Int64]
+  pub lens_enabled : Bool
+  pub held_mark : Option[(view::View) -> Unit]
+  pub disabled : () -> Bool
+}
+
+///|
+/// Construct a `SliderLook` with iOS 27 LiquidSlider defaults.
+pub fn SliderLook::new(track_h? : Double, track_held_grow? : Double, track_inset? : Double, travel_inset? : Option[Double], thumb_w? : Double, thumb_h? : Double, flush? : Bool, track_color? : () -> Int64, fill_color? : Option[() -> Int64], track_image? : Option[() -> Option[(String, String, Int)]], buffered? : Option[() -> Double], buffered_color? : Option[() -> Int64], thumb_color? : Option[() -> Int64], thumb_edge? : Option[() -> (Double, Int64)], focus_shown? : Option[() -> Bool], focus_color? : Option[() -> Int64], lens_enabled? : Bool, held_mark? : Option[(view::View) -> Unit], disabled? : () -> Bool) -> SliderLook {
+  let track_h = match track_h { Some(v) => v, None => slider_track_h }
+  let track_held_grow = match track_held_grow { Some(v) => v, None => slider_track_held_grow }
+  let track_inset = track_inset.unwrap_or(0.0)
+  let travel_inset = match travel_inset { Some(v) => v, None => Option::None }
+  let thumb_w = match thumb_w { Some(v) => v, None => slider_thumb_w }
+  let thumb_h = match thumb_h { Some(v) => v, None => slider_thumb_h }
+  let flush = flush.unwrap_or(false)
+  let track_color = match track_color { Some(v) => v, None => fn() { colors().track } }
+  let fill_color = match fill_color { Some(v) => v, None => Some(fn() { colors().accent }) }
+  let track_image = match track_image { Some(v) => v, None => Option::None }
+  let buffered = match buffered { Some(v) => v, None => Option::None }
+  let buffered_color = match buffered_color { Some(v) => v, None => Option::None }
+  let thumb_color = match thumb_color { Some(v) => v, None => Option::None }
+  let thumb_edge = match thumb_edge { Some(v) => v, None => Option::None }
+  let focus_shown = match focus_shown { Some(v) => v, None => Option::None }
+  let focus_color = match focus_color { Some(v) => v, None => Option::None }
+  let lens_enabled = lens_enabled.unwrap_or(true)
+  let held_mark = match held_mark { Some(v) => v, None => Option::None }
+  let disabled = match disabled { Some(v) => v, None => fn() { false } }
+
+  SliderLook::{
+    track_h: track_h,
+    track_held_grow: track_held_grow,
+    track_inset: track_inset,
+    travel_inset: travel_inset,
+    thumb_w: thumb_w,
+    thumb_h: thumb_h,
+    flush: flush,
+    track_color: track_color,
+    fill_color: fill_color,
+    track_image: track_image,
+    buffered: buffered,
+    buffered_color: buffered_color,
+    thumb_color: thumb_color,
+    thumb_edge: thumb_edge,
+    focus_shown: focus_shown,
+    focus_color: focus_color,
+    lens_enabled: lens_enabled,
+    held_mark: held_mark,
+    disabled: disabled,
+  }
+}
+
+///|
+/// Gesture-free liquid slider painting primitive: renders track (optional image),
+/// optional buffered segment, optional active fill, solid/droplet-lens thumb, and
+/// optional keyboard focus ring. `progress`, `pressed`, and `velocity` take the
+/// painted `@view.View` so motion registers per-node for FPS invariance and idle skipping.
+
+pub fn liquid_slider_look(parent : view::View, progress : (view::View) -> Double, pressed : (view::View) -> Double, look : SliderLook, velocity? : (view::View) -> Double, loc~ : String = "") -> Unit {
+  liquid_slider_look_core(parent, progress, pressed, look, velocity?=velocity, loc=loc)
+}
+
+///|
+/// Internal shared implementation of `liquid_slider_look` and `liquid_slider_node`.
+
+fn liquid_slider_look_core(parent : view::View, progress : (view::View) -> Double, pressed : (view::View) -> Double, look : SliderLook, velocity? : (view::View) -> Double, thumb_w_dyn? : (view::View, () -> Double) -> Double, pressing? : () -> Bool, between_fill_and_thumb? : (view::View, (Double) -> Double) -> Unit, in_thumb? : (view::View, () -> Double, (Double, Double) -> Double) -> Unit, after_thumb? : (view::View, () -> Double, (Double, Double) -> Double) -> Unit, loc~ : String = "") -> Unit {
+  parent.by_room(loc=loc, fn(inner, room) {
+    inner.alpha(.By(fn() { if (look.disabled)() { 0.5 } else { 1.0 } }), loc="ui/src/glass/liquid_slider.pion:143:5-143:126") |> ignore
+    let w = fn() { room.width() }
+    let glass_on = fn() { look.lens_enabled && !inner.glass_solid() && ui::glass_material() == ui::GlassMaterial::Liquid }
+    let lens = fn(n : view::View) -> Double { if glass_on() { clamp(pressed(n), 0.0, 1.0) } else { 0.0 } }
+    let vel_of = fn(n : view::View) -> Double {
+      match velocity {
+        Some(vf) => vf(n)
+        Option::None => 0.0
+      }
+    }
+    let eff_tw = fn() -> Double {
+      match thumb_w_dyn {
+        Some(f) => f(inner, w)
+        Option::None => look.thumb_w
+      }
+    }
+    let middle_at = fn(p : Double) -> Double {
+      match look.travel_inset {
+        Some(inset) => slider_travel_at(w(), inset, p)
+        Option::None => {
+          let half = if look.flush { eff_tw() / 2.0 } else { eff_tw() / 4.0 }
+          slider_travel_at(w(), half, p)
+        }
+      }
+    }
+    let thumb_x = fn(tw : Double, p : Double) -> Double {
+      match look.travel_inset {
+        Some(inset) => slider_travel_at(w(), inset, p) - tw / 2.0
+        Option::None => slider_thumb_x_for(w(), tw, p, look.flush)
+      }
+    }
+    let ends = look.track_inset
+    let along = fn() { dmax(0.0, w() - 2.0 * ends) }
+    let span_at = fn(raw_at : Double) -> Double {
+      let at = clamp(raw_at, 0.0, 1.0)
+      let raw = match look.travel_inset {
+        Some(_) => middle_at(at) - ends
+        Option::None => {
+          let u = clamp(at / 0.1, 0.0, 1.0)
+          let fade = (1.0 - u) * (1.0 - u)
+          let offset0 = dmax(0.0, middle_at(0.0) - ends)
+          dmax(0.0, middle_at(at) - ends - offset0 * fade)
+        }
+      }
+      clamp(raw, 0.0, along())
+    }
+    // 1. Track (with optional track_image, e.g. hue rainbow strip)
+    inner.box(fn(track) {
+      track
+      .over(.Is(true), loc="ui/src/glass/liquid_slider.pion:192:7-192:75")
+      .width(.By(fn() { Some(along()) }), loc="ui/src/glass/liquid_slider.pion:193:7-193:94")
+      .height(.Is(Some(look.track_h)), loc="ui/src/glass/liquid_slider.pion:194:7-194:91")
+      .offset(.Is((ends, (look.thumb_h - look.track_h) / 2.0)), loc="ui/src/glass/liquid_slider.pion:195:7-195:117")
+      .radius(.Is(look.track_h / 2.0), loc="ui/src/glass/liquid_slider.pion:196:7-196:91")
+      .ground(.By(look.track_color), loc="ui/src/glass/liquid_slider.pion:197:7-197:89")
+      .ground_drawn(.By(fn() {
+        let dh = look.track_held_grow * dmax(0.0, pressed(track))
+        if dh.abs() < 0.001 {
+          view::ground_as_laid
+        } else {
+          let rr = (look.track_h + dh) / 2.0
+          view::GroundShape::{ dx: 0.0, dy: -dh / 2.0, dw: 0.0, dh: dh, corners: Some((rr, rr, rr, rr)) }
+        }
+      }), loc="ui/src/glass/liquid_slider.pion:198:7-206:62")
+      |> ignore
+      match look.track_image {
+        Some(img_fn) => track.clips(.Is(true), loc="ui/src/glass/liquid_slider.pion:209:25-209:101").image(.By(img_fn), loc="ui/src/glass/liquid_slider.pion:209:25-209:174") |> ignore
+        Option::None => ()
+      }
+    }, loc="ui/src/glass/liquid_slider.pion:190:5-212:59")
+    |> ignore
+    // 2. Optional buffered segment (between track and active fill)
+    match look.buffered {
+      Some(buf_fn) =>
+      inner.box(fn(buf) {
+        let buf_shown = fn() { span_at(buf_fn()) }
+        buf
+        .over(.Is(true), loc="ui/src/glass/liquid_slider.pion:220:9-220:77")
+        .points(.Is(false))
+        .width(.By(fn() { Some(along()) }), loc="ui/src/glass/liquid_slider.pion:222:9-222:96")
+        .height(.Is(Some(look.track_h)), loc="ui/src/glass/liquid_slider.pion:223:9-223:93")
+        .offset(.Is((ends, (look.thumb_h - look.track_h) / 2.0)), loc="ui/src/glass/liquid_slider.pion:224:9-224:119")
+        .alpha(.By(fn() { if buf_shown() < 0.5 { 0.0 } else { 1.0 } }), loc="ui/src/glass/liquid_slider.pion:225:9-225:125")
+        .radius(.Is(look.track_h / 2.0), loc="ui/src/glass/liquid_slider.pion:226:9-226:93")
+        .ground(.By(fn() {
+          match look.buffered_color {
+            Some(f) => f()
+            Option::None => (look.track_color)()
+          }
+        }), loc="ui/src/glass/liquid_slider.pion:227:9-232:64")
+        .ground_drawn(.By(fn() {
+          let shown = buf_shown()
+          let dh = look.track_held_grow * dmax(0.0, pressed(buf))
+          if dh.abs() < 0.001 {
+            { let base_1 : view::GroundShape = view::ground_as_laid; view::GroundShape::{ dx: base_1.dx, dy: base_1.dy, dw: shown - along(), dh: base_1.dh, corners: base_1.corners } }
+          } else {
+            let rr = (look.track_h + dh) / 2.0
+            view::GroundShape::{ dx: 0.0, dy: -dh / 2.0, dw: shown - along(), dh: dh, corners: Some((rr, rr, rr, rr)) }
+          }
+        }), loc="ui/src/glass/liquid_slider.pion:233:9-242:64")
+        |> ignore
+      }, loc="ui/src/glass/liquid_slider.pion:217:7-244:61")
+      |> ignore
+      Option::None => ()
+    }
+    // 3. Optional active fill (None skips fill so track_image stays unobstructed)
+    match look.fill_color {
+      Some(fc) => {
+        let filled = fn(n : view::View) { span_at(progress(n)) }
+        inner.box(fn(fill) {
+          fill
+          .over(view::Live::Is(true), loc="ui/src/glass/liquid_slider.pion:254:11-254:91")
+          .width(view::Live::By(fn() { Some(along()) }), loc="ui/src/glass/liquid_slider.pion:255:11-255:111")
+          .height(view::Live::Is(Some(look.track_h)), loc="ui/src/glass/liquid_slider.pion:256:11-256:108")
+          .offset(view::Live::Is((ends, (look.thumb_h - look.track_h) / 2.0)), loc="ui/src/glass/liquid_slider.pion:257:11-257:133")
+          .alpha(view::Live::By(fn() { if filled(fill) < 0.5 { 0.0 } else { 1.0 } }), loc="ui/src/glass/liquid_slider.pion:258:11-258:140")
+          .radius(view::Live::Is(look.track_h / 2.0), loc="ui/src/glass/liquid_slider.pion:259:11-259:108")
+          .ground(view::Live::By(fc), loc="ui/src/glass/liquid_slider.pion:260:11-260:91")
+          .ground_drawn(view::Live::By(fn() {
+            let shown = filled(fill)
+            let dh = look.track_held_grow * dmax(0.0, pressed(fill))
+            if dh.abs() < 0.001 {
+              { let base_2 : view::GroundShape = view::ground_as_laid; view::GroundShape::{ dx: base_2.dx, dy: base_2.dy, dw: shown - along(), dh: base_2.dh, corners: base_2.corners } }
+            } else {
+              let rr = (look.track_h + dh) / 2.0
+              view::GroundShape::{ dx: 0.0, dy: -dh / 2.0, dw: shown - along(), dh: dh, corners: Some((rr, rr, rr, rr)) }
+            }
+          }), loc="ui/src/glass/liquid_slider.pion:261:11-270:67")
+          |> ignore
+        }, loc="ui/src/glass/liquid_slider.pion:252:9-272:63")
+        |> ignore
+      }
+      Option::None => ()
+    }
+    match between_fill_and_thumb {
+      Some(f) => f(inner, middle_at)
+      Option::None => ()
+    }
+    // 4. Thumb (solid capsule + optional lazy-mounted clear droplet loupe)
+    inner.box(fn(thumb) {
+      let thumb_shape = fn(n : view::View) -> view::GroundShape {
+        let cur_tw = eff_tw()
+        let (tw, th) = if look.lens_enabled {
+          let p = lens(n)
+          let lp = lm_smoothstep(seg_lens_alpha_floor, 1.0, p)
+          let vel_scale = lm_smoothstep(0.0, 0.25, lp)
+          let v = if !glass_on() { 0.0 } else { (vel_of(n) / 10.0).abs() * vel_scale }
+          // (stretched along its way and flattened as fast as it goes, whichever way: never taller than held, so never
+          // past the room kept for it; C1 asymptotic soft cap keeps horizontal jelly active at full lift without C0 cliffs)
+          let vel_sx = 1.0 / (1.0 - clamp(v * 0.75, 0.0, 0.2))
+          let vel_sy = 1.0 - clamp(v * 0.25, 0.0, 0.2)
+          let base_grow_x = dmin(cur_tw * (58.0 / 38.0 - 1.0), 20.0) * lp
+          let vel_extra_x = (cur_tw + base_grow_x) * (vel_sx - 1.0)
+          let final_w = cur_tw + seg_soft_cap_grow_x(base_grow_x, vel_extra_x, 28.0)
+          (
+            final_w,
+            look.thumb_h * lerp(1.0, slider_thumb_held_scale, lp) * vel_sy,
+          )
+        } else {
+          let p = clamp(pressed(n), 0.0, 1.0)
+          let v = (vel_of(n) / 10.0).abs()
+          let vel_sx = 1.0 / (1.0 - clamp(v * 0.4, 0.0, 0.12))
+          let vel_sy = 1.0 - clamp(v * 0.15, 0.0, 0.12)
+          let s = lerp(1.0, 1.2, p)
+          let base_grow_x = dmin(cur_tw * (s - 1.0), 20.0)
+          let vel_extra_x = (cur_tw + base_grow_x) * (vel_sx - 1.0)
+          (cur_tw + seg_soft_cap_grow_x(base_grow_x, vel_extra_x, 24.0), look.thumb_h * s * vel_sy)
+        }
+        let x = thumb_x(cur_tw, progress(n))
+        let r = th / 2.0
+        view::GroundShape::{
+          dx: x + (cur_tw - tw) / 2.0,
+          dy: (look.thumb_h - th) / 2.0,
+          dw: tw - look.thumb_w,
+          dh: th - look.thumb_h,
+          corners: Some((r, r, r, r)),
+        }
+      }
+      thumb
+      .over(.Is(true), loc="ui/src/glass/liquid_slider.pion:322:7-322:75")
+      .width(.Is(Some(look.thumb_w)), loc="ui/src/glass/liquid_slider.pion:323:7-323:90")
+      .height(.Is(Some(look.thumb_h)), loc="ui/src/glass/liquid_slider.pion:324:7-324:91")
+      .radius(.Is(look.thumb_h / 2.0), loc="ui/src/glass/liquid_slider.pion:325:7-325:91")
+      .shadow(.By(fn() { thumb_lift_shadow(lm_smoothstep(seg_lens_alpha_floor, 1.0, lens(thumb))) }), loc="ui/src/glass/liquid_slider.pion:326:7-326:155")
+      .shadow_outside(.Is(true), loc="ui/src/glass/liquid_slider.pion:327:7-327:85")
+      .ground_drawn(.By(fn() { thumb_shape(thumb) }), loc="ui/src/glass/liquid_slider.pion:328:7-328:107")
+      |> ignore
+      thumb.box(fn(solid) {
+        solid
+        .over(.Is(true), loc="ui/src/glass/liquid_slider.pion:332:9-332:77")
+        .width(.Is(Some(look.thumb_w)), loc="ui/src/glass/liquid_slider.pion:333:9-333:92")
+        .height(.Is(Some(look.thumb_h)), loc="ui/src/glass/liquid_slider.pion:334:9-334:93")
+        .radius(.Is(look.thumb_h / 2.0), loc="ui/src/glass/liquid_slider.pion:335:9-335:93")
+        .ground(.By(fn() {
+          match look.thumb_color {
+            Some(f) => f()
+            Option::None => white
+          }
+        }), loc="ui/src/glass/liquid_slider.pion:336:9-341:64")
+        .edge(.By(fn() {
+          match look.thumb_edge {
+            Some(f) => f()
+            Option::None => (0.5, if is_dark() { 0xFFFFFF18L } else { 0x00000014L })
+          }
+        }), loc="ui/src/glass/liquid_slider.pion:342:9-347:64")
+        .alpha(.By(fn() {
+          if look.lens_enabled {
+            1.0 - lm_smoothstep(0.15, 0.75, lens(solid))
+          } else {
+            1.0
+          }
+        }), loc="ui/src/glass/liquid_slider.pion:348:9-354:64")
+        .ground_drawn(.By(fn() { thumb_shape(solid) }), loc="ui/src/glass/liquid_slider.pion:355:9-355:109")
+        |> ignore
+      }, loc="ui/src/glass/liquid_slider.pion:330:7-357:61")
+      |> ignore
+      if look.lens_enabled {
+        // Lazy-mount the refraction loupe on first press (0 hidden glass & 0 extra nodes at rest; laid == 0 on release).
+        let lens_mounted : signals::Signal[Bool] = signals::signal(false)
+        let is_pressing = match pressing {
+          Some(f) => f
+          Option::None => fn() { false }
+        }
+        thumb.reacts(fn() { glass_on() && (is_pressing() || pressed(thumb) > seg_lens_alpha_floor) }, fn(active) {
+          if active && !lens_mounted.untracked() {
+            lens_mounted.set(true)
+          }
+        })
+        thumb.show(fn() { lens_mounted.get() }, at_once=true, fn(gl) {
+          gl
+          .over(.Is(true), loc="ui/src/glass/liquid_slider.pion:373:11-373:80")
+          .points(.Is(false))
+          .width(.Is(Some(look.thumb_w)), loc="ui/src/glass/liquid_slider.pion:375:11-375:95")
+          .height(.Is(Some(look.thumb_h)), loc="ui/src/glass/liquid_slider.pion:376:11-376:96")
+          .radius(.Is(look.thumb_h / 2.0), loc="ui/src/glass/liquid_slider.pion:377:11-377:96")
+          .glass(.By(fn() {
+            let p = lens(gl)
+            if p > seg_lens_alpha_floor {
+              Some(slider_glass(p))
+            } else {
+              Option::None
+            }
+          }), loc="ui/src/glass/liquid_slider.pion:378:11-385:67")
+          .alpha(.By(fn() { lm_smoothstep(seg_lens_alpha_floor, 0.65, lens(gl)) }), loc="ui/src/glass/liquid_slider.pion:386:11-386:138")
+          .ground_drawn(.By(fn() { thumb_shape(gl) }), loc="ui/src/glass/liquid_slider.pion:387:11-387:109")
+          |> ignore
+        }, loc="ui/src/glass/liquid_slider.pion:371:9-389:63")
+        match look.held_mark {
+          Some(draw_mark) =>
+          thumb.show(fn() { lens_mounted.get() }, at_once=true, fn(m) {
+            m
+            .over(view::Live::Is(true), loc="ui/src/glass/liquid_slider.pion:394:13-394:93")
+            .points(view::Live::Is(false))
+            .width(view::Live::By(fn() { Some(eff_tw()) }), loc="ui/src/glass/liquid_slider.pion:396:13-396:114")
+            .height(view::Live::Is(Some(look.thumb_h)), loc="ui/src/glass/liquid_slider.pion:397:13-397:110")
+            .row(view::Live::Is(true), loc="ui/src/glass/liquid_slider.pion:398:13-398:92")
+            .lines_up(view::Live::Is(Some(view::Along::Middle)), loc="ui/src/glass/liquid_slider.pion:399:13-399:119")
+            .lies_along(view::Live::Is(view::Lies::Middle), loc="ui/src/glass/liquid_slider.pion:400:13-400:114")
+            .shift(view::Live::By(fn() {
+              let cur_tw = eff_tw()
+              (if cur_tw > 0.0 { thumb_x(cur_tw, progress(m)) / cur_tw } else { 0.0 }, 0.0)
+            }), loc="ui/src/glass/liquid_slider.pion:401:13-404:69")
+            .alpha(view::Live::By(fn() { clamp(lens(m), 0.0, 1.0) }), loc="ui/src/glass/liquid_slider.pion:405:13-405:124")
+            |> ignore
+            draw_mark(m)
+          }, loc="ui/src/glass/liquid_slider.pion:392:11-408:66")
+          Option::None => ()
+        }
+      }
+      match in_thumb {
+        Some(f) => f(thumb, eff_tw, thumb_x)
+        Option::None => ()
+      }
+    }, loc="ui/src/glass/liquid_slider.pion:282:5-416:59")
+    |> ignore
+    match after_thumb {
+      Some(f) => f(inner, eff_tw, thumb_x)
+      Option::None => ()
+    }
+    // 5. Optional keyboard focus ring following thumb
+    match look.focus_shown {
+      Some(shown_fn) =>
+      inner.show(shown_fn, fn(ring) {
+        ring
+        .over(.Is(true), loc="ui/src/glass/liquid_slider.pion:427:9-427:77")
+        .points(.Is(false))
+        .width(.By(fn() { Some(eff_tw() + 6.0) }), loc="ui/src/glass/liquid_slider.pion:429:9-429:104")
+        .height(.Is(Some(look.thumb_h + 6.0)), loc="ui/src/glass/liquid_slider.pion:430:9-430:100")
+        .radius(.Is(look.thumb_h / 2.0 + 3.0), loc="ui/src/glass/liquid_slider.pion:431:9-431:100")
+        .offset(.By(fn() { (thumb_x(eff_tw(), progress(ring)) - 3.0, -3.0) }), loc="ui/src/glass/liquid_slider.pion:432:9-432:132")
+        .edge(.By(fn() {
+          let col = match look.focus_color {
+            Some(f) => f()
+            Option::None => colors().accent
+          }
+          (2.0, col)
+        }), loc="ui/src/glass/liquid_slider.pion:433:9-439:64")
+        |> ignore
+      }, loc="ui/src/glass/liquid_slider.pion:425:7-441:61")
+      Option::None => ()
+    }
+  })
+  |> ignore
+}
+
+///|
+/// Launch a span-proportional C1-safe horizontal jelly impulse for slider track taps from rest.
+fn launch_slider_track_jelly(dd : DampedDrag, prev_target : Double, to : Double, span : Double) -> Unit {
+  if span <= 0.0 || ui::reduced_motion() {
+    return
+  }
+  let delta_frac = (to - prev_target) / span
+  if delta_frac.abs() > 0.05 {
+    let dir = if delta_frac > 0.0 { 1.0 } else { -1.0 }
+    let mag = clamp(delta_frac.abs() * 1.4, 0.35, 1.0)
+    dd.launch_jelly(dir * 48.0 * mag)
+  }
+}
+
+///|
+/// A controlled LiquidSlider in `parent`, at `value` along `least` … `most`; moved (its thumb dragged, its track
+/// tapped, a key, a screen reader's step), `change` is told the new value and release always settles back to the
+/// authoritative `value()` (async callers should expose their optimistic value through `value()`, as `stops_node`
+/// does). Read out a slider named `label`. As wide as what holds it gives it, `thumb_h_px` high (default 24pt).
+/// Supports discrete `stops`, adaptive `thumb_label`, and floating `value_bubble` while pressed. With stops and a
+/// label, the thumb is as wide at every stop as its widest stop's words want (those of `stop_labels`, else
+/// `thumb_label` at each stop). The node.
+
+pub fn liquid_slider_node(parent : view::View, value : () -> Double, change : (Double) -> Unit, label : () -> String, least? : Double, most? : Double, step? : Double, threshold? : Double, disabled? : () -> Bool, track_h? : Double, track_held_grow? : Double, thumb_w_px? : Double, thumb_h_px? : Double, track_color? : () -> Int64, fill_color? : () -> Int64, stops? : Int, thumb_label? : (Double) -> String, stop_labels? : () -> Array[String], value_text? : (Double) -> String, flush? : Bool, value_bubble? : Option[(Double) -> String], drag? : DampedDrag, on_commit? : (Double) -> Unit, loc~ : String = "") -> view::View {
+  let least = least.unwrap_or(0.0)
+  let most = most.unwrap_or(100.0)
+  let step = step.unwrap_or(0.0)
+  let threshold = threshold.unwrap_or(0.01)
+  let disabled = match disabled { Some(v) => v, None => fn() { false } }
+  let track_h = match track_h { Some(v) => v, None => slider_track_h }
+  let track_held_grow = match track_held_grow { Some(v) => v, None => slider_track_held_grow }
+  let thumb_w_px = match thumb_w_px { Some(v) => v, None => slider_thumb_w }
+  let thumb_h_px = match thumb_h_px { Some(v) => v, None => slider_thumb_h }
+  let stops = stops.unwrap_or(0)
+  let flush = flush.unwrap_or(false)
+  let value_bubble = match value_bubble { Some(v) => v, None => Option::None }
+
+  let dd = match drag {
+    Some(d) => d
+    Option::None => DampedDrag::new(signals::untracked(value), lo=least, hi=most, threshold=threshold, held_scale=slider_thumb_held_scale)
+  }
+  let span = most - least
+  let has_stops = stops > 1
+  let has_label = thumb_label is Some(_)
+  let eff_flush = has_label || flush
+  let stop_step = if has_stops && span > 0.0 { span / (stops - 1).to_double() } else { 0.0 }
+  let eff_step = if has_stops { stop_step } else { step }
+  let snap_step = fn(raw : Double) -> Double {
+    if !has_stops && step > 0.0 {
+      clamp(least + dmath::round_half_up(((raw - least) / step)) * step, least, most)
+    } else {
+      clamp(raw, least, most)
+    }
+  }
+  let stop_index_of = fn(v : Double) -> Int {
+    if !has_stops || span <= 0.0 {
+      0
+    } else {
+      let frac = clamp((v - least) / span, 0.0, 1.0)
+      clamp(dmath::round_half_up((frac * (stops - 1).to_double())), 0.0, (stops - 1).to_double()).to_int()
+    }
+  }
+  let value_of_stop = fn(i : Int) -> Double {
+    if !has_stops {
+      least
+    } else {
+      least + span * (i.to_double() / (stops - 1).to_double())
+    }
+  }
+  let lean_value_for = fn(raw_v : Double) -> (Int, Double) {
+    let frac = if span <= 0.0 { 0.0 } else { clamp((raw_v - least) / span, 0.0, 1.0) }
+    let fp = frac * (stops - 1).to_double()
+    let nearest = clamp(dmath::round_half_up(fp), 0.0, (stops - 1).to_double()).to_int()
+    let leaned = clamp(nearest.to_double() + (fp - nearest.to_double()) * slider_stops_lean, 0.0, (stops - 1).to_double())
+    (nearest, least + span * (leaned / (stops - 1).to_double()))
+  }
+  let label_w = fn(text : String) { ui::text_advance(text, size=ctrl_type_label, weight=weight_medium) + 20.0 }
+  // (how wide the thumb is along a track `w` wide at `v`: a labeled one as its words want; with stops as its widest
+  // stop's words want whichever it is at, so it meets either end of the track at the first and last stop and the stops
+  // are evenly apart, none of them moved by which is picked)
+  let thumb_w_at = fn(w : Double, v : Double) -> Double {
+    match thumb_label {
+      Some(lbl_fn) => {
+        let mut want = thumb_w_px
+        if has_stops {
+          let names = match stop_labels {
+            Some(f) => f()
+            Option::None => collections::arr_makei(stops, fn(i) { lbl_fn(value_of_stop(i)) })
+          }
+          for n in names {
+            want = dmax(want, label_w(n))
+          }
+        } else {
+          want = dmax(want, label_w(lbl_fn(v)))
+        }
+        dmin(w, want)
+      }
+      Option::None => thumb_w_px
+    }
+  }
+  let on_thumb = signals::ref_new(false)
+  let did_drag = signals::ref_new(false)
+  // (where the finger went down across the window, and the value it held then: each move puts the value where that
+  // point has gone, so held past an end and brought back it comes off the end only as the finger reaches where it
+  // stopped, never summed move by move, which would slip under the finger)
+  let from_x = signals::ref_new(0.0)
+  let from_val = signals::ref_new(0.0)
+  // (how far the thumb's middle travels end to end, as the finger came down: what a move of it along the track is of
+  // the whole)
+  let travel_px = signals::ref_new(1.0)
+  let raw_drag_val = signals::ref_new(signals::untracked(value))
+  let felt_stop = signals::ref_new(stop_index_of(signals::untracked(value)))
+  let live_stop : signals::Signal[Option[Int]] = signals::signal(Option::None)
+  let live_val = fn() -> Double {
+    if has_stops {
+      match live_stop.get() {
+        Some(i) => value_of_stop(i)
+        Option::None => value()
+      }
+    } else {
+      value()
+    }
+  }
+  let finish_drag = fn(v : Double) {
+    let no_lens = match dd.host_node() {
+      Some(h) => {
+        if !h.alive() {
+          return
+        }
+        h.glass_solid() || ui::glass_material() != ui::GlassMaterial::Liquid
+      }
+      Option::None => false
+    }
+    if no_lens {
+      dd.drop_lens()
+      dd.slide_to(v)
+    } else {
+      dd.settle_to(v, within_frac=0.08, relative_trip=true, press_cutoff=seg_lens_alpha_floor)
+    }
+  }
+  let hand = fn(d : view::Drag) {
+    let no_lens = match dd.host_node() {
+      Some(h) => h.glass_solid() || ui::glass_material() != ui::GlassMaterial::Liquid
+      Option::None => false
+    }
+    if d.kind == .Off {
+      if on_thumb.v {
+        on_thumb.v = false
+        did_drag.v = false
+        if has_stops {
+          live_stop.set(Option::None)
+        }
+        finish_drag(signals::untracked(value))
+      }
+      return
+    }
+    if disabled() || d.w <= 0.0 {
+      if on_thumb.v && d.kind == .Up {
+        on_thumb.v = false
+        did_drag.v = false
+        if has_stops {
+          live_stop.set(Option::None)
+        }
+        finish_drag(signals::untracked(value))
+      }
+      return
+    }
+    match d.kind {
+      view::DragIs::Down => {
+        let cur_tw = thumb_w_at(d.w, signals::untracked(value))
+        let half = dmin(if eff_flush { cur_tw / 2.0 } else { cur_tw / 4.0 }, d.w / 2.0)
+        travel_px.v = dmax(1.0, d.w - 2.0 * half)
+        let prev_target = dd.target()
+        let tx = slider_thumb_x_for(d.w, cur_tw, (prev_target - least) / span, eff_flush)
+        let hit_thumb = d.x >= tx && d.x <= tx + cur_tw
+        let was_lifted = dd.pressing() || dd.pressed_now() > seg_lens_alpha_floor
+        on_thumb.v = true
+        did_drag.v = false
+        from_x.v = d.wx
+        if !no_lens {
+          dd.press()
+        }
+        if has_stops {
+          let raw = if hit_thumb {
+            signals::untracked(value)
+          } else {
+            let frac = (d.x - half) / travel_px.v
+            clamp(least + span * frac, least, most)
+          }
+          raw_drag_val.v = raw
+          let (nearest, leaned) = lean_value_for(raw)
+          felt_stop.v = nearest
+          live_stop.set(Some(nearest))
+          if !hit_thumb {
+            if no_lens {
+              dd.slide_to(leaned)
+            } else {
+              dd.update_value(leaned)
+              if !was_lifted {
+                launch_slider_track_jelly(dd, prev_target, leaned, span)
+              }
+            }
+            change(value_of_stop(nearest))
+          }
+        } else if !hit_thumb {
+          let frac = clamp((d.x - half) / travel_px.v, 0.0, 1.0)
+          let to = snap_step(least + span * frac)
+          raw_drag_val.v = to
+          if no_lens {
+            dd.slide_to(to)
+          } else {
+            dd.update_value(to)
+            if !was_lifted {
+              launch_slider_track_jelly(dd, prev_target, to, span)
+            }
+          }
+          change(to)
+        } else {
+          raw_drag_val.v = signals::untracked(value)
+        }
+        from_val.v = raw_drag_val.v
+      }
+      view::DragIs::Moved =>
+      if on_thumb.v {
+        let dx = d.wx - from_x.v
+        if dx != 0.0 {
+          did_drag.v = true
+        }
+        if has_stops {
+          raw_drag_val.v = clamp(from_val.v + span * (dx / travel_px.v), least, most)
+          let (nearest, leaned) = lean_value_for(raw_drag_val.v)
+          if nearest != felt_stop.v {
+            felt_stop.v = nearest
+            live_stop.set(Some(nearest))
+            ui::haptic(ui::Haptic::TextHandleMove)
+          }
+          if no_lens {
+            dd.slide_to(leaned)
+          } else {
+            dd.update_value(leaned)
+          }
+        } else {
+          raw_drag_val.v = clamp(from_val.v + span * (dx / travel_px.v), least, most)
+          let next = snap_step(raw_drag_val.v)
+          if next != dd.target() {
+            if no_lens {
+              dd.slide_to(next)
+            } else {
+              dd.update_value(next)
+            }
+            change(next)
+          }
+        }
+      }
+      view::DragIs::Up =>
+      if on_thumb.v {
+        on_thumb.v = false
+        let was_drag = did_drag.v
+        did_drag.v = false
+        if has_stops {
+          let snapped = value_of_stop(felt_stop.v)
+          live_stop.set(Option::None)
+          change(snapped)
+        } else if was_drag {
+          change(snap_step(dd.target()))
+        }
+        finish_drag(signals::untracked(value))
+      }
+      view::DragIs::Off => ()
+    }
+  }
+  headless::slider(made_for=loc, parent, label, value, min=least, max=most, step=eff_step, change, thumb_room=if eff_flush { thumb_w_px } else { thumb_w_px / 2.0 }, disabled=disabled, value_text?=value_text, drag=hand, on_commit?=on_commit, fn(s, sl) {
+    dd.attach(s)
+    s.height(.Is(Some(thumb_h_px)), loc="ui/src/glass/liquid_slider.pion:721:5-721:88") |> ignore
+    // (moved by what is not this hand's drag: its value followed smoothly without velocity injection)
+    s.reacts(at_start=false, value, fn(v) {
+      if !on_thumb.v && dd.target() != v {
+        dd.slide_to(v)
+      }
+    })
+    let look = SliderLook::new(track_h=track_h, track_held_grow=track_held_grow, track_inset=if eff_flush { track_h / 2.0 + 1.0 } else { 0.0 }, thumb_w=thumb_w_px, thumb_h=thumb_h_px, flush=eff_flush, track_color=match track_color {
+      Some(f) => f
+      Option::None => fn() { colors().track }
+    }, fill_color=Some(match fill_color {
+      Some(f) => f
+      Option::None => fn() { colors().accent }
+    }), thumb_color=if has_label {
+      Some(fn() { if is_dark() { 0x2C2C2EFFL } else { white } })
+    } else {
+      Option::None
+    }, focus_shown=Some(fn() { sl.focus_shown() }), lens_enabled=true, disabled=fn() { sl.disabled() })
+    liquid_slider_look_core(s, fn(n) { dd.progress(n) }, fn(n) { dd.pressed(n) }, look, velocity=fn(n) { dd.velocity(n) }, thumb_w_dyn=fn(inner, w) {
+      if thumb_label is Some(_) {
+        inner.words_redone() |> ignore
+      }
+      thumb_w_at(w(), live_val())
+    }, pressing=fn() { dd.pressing() }, between_fill_and_thumb=fn(inner, middle_at) {
+      // Interior detent markers for discrete stops mode
+      if has_stops {
+        let dot_side = 4.0
+        for i in 1..<(stops - 1) {
+          let frac = i.to_double() / (stops - 1).to_double()
+          inner.box(fn(dot) {
+            dot
+            .over(.Is(true), loc="ui/src/glass/liquid_slider.pion:752:13-752:82")
+            .points(.Is(false))
+            .width(.Is(Some(dot_side)), loc="ui/src/glass/liquid_slider.pion:754:13-754:93")
+            .height(.Is(Some(dot_side)), loc="ui/src/glass/liquid_slider.pion:755:13-755:94")
+            .radius(.Is(dot_side / 2.0), loc="ui/src/glass/liquid_slider.pion:756:13-756:94")
+            .offset(.By(fn() { (middle_at(frac) - dot_side / 2.0, (thumb_h_px - dot_side) / 2.0) }), loc="ui/src/glass/liquid_slider.pion:757:13-757:155")
+            .ground(.By(fn() { if is_dark() { 0xFFFFFF55L } else { 0x00000038L } }), loc="ui/src/glass/liquid_slider.pion:758:13-758:139")
+            |> ignore
+          }, loc="ui/src/glass/liquid_slider.pion:750:11-760:66")
+          |> ignore
+        }
+      }
+    }, in_thumb=fn(thumb, eff_tw, thumb_x) {
+      match thumb_label {
+        Some(lbl_fn) =>
+        thumb.box(fn(lbl) {
+          lbl
+          .over(.Is(true), loc="ui/src/glass/liquid_slider.pion:769:11-769:80")
+          .points(.Is(false))
+          .width(.By(fn() { Some(eff_tw()) }), loc="ui/src/glass/liquid_slider.pion:771:11-771:101")
+          .height(.Is(Some(thumb_h_px)), loc="ui/src/glass/liquid_slider.pion:772:11-772:94")
+          .lines_up(.Is(Some(view::Along::Middle)), loc="ui/src/glass/liquid_slider.pion:773:11-773:106")
+          .lies_along(.Is(view::Lies::Middle), loc="ui/src/glass/liquid_slider.pion:774:11-774:101")
+          .offset(.By(fn() { (thumb_x(eff_tw(), dd.progress(lbl)), 0.0) }), loc="ui/src/glass/liquid_slider.pion:775:11-775:130")
+          |> ignore
+          lbl.box(fn(wt) {
+            wt
+            .words(.By(fn() { lbl_fn(live_val()) }), look=words_at(ctrl_type_label, weight=weight_medium), loc="ui/src/glass/liquid_slider.pion:779:13-779:161")
+            .ink(.By(fn() { colors().content }), loc="ui/src/glass/liquid_slider.pion:780:13-780:103")
+            |> ignore
+          }, loc="ui/src/glass/liquid_slider.pion:777:11-782:66")
+          |> ignore
+        }, loc="ui/src/glass/liquid_slider.pion:767:9-784:63")
+        |> ignore
+        Option::None => ()
+      }
+    }, after_thumb=fn(inner, eff_tw, thumb_x) {
+      // Compact floating value bubble above the thumb while held/dragged (unmounted when settled)
+      match value_bubble {
+        Some(fmt_fn) =>
+        inner.show(fn() { dd.pressing() || dd.pressed(inner) > 0.001 }, at_once=true, fn(bub) {
+          bub
+          .over(.Is(true), loc="ui/src/glass/liquid_slider.pion:794:11-794:80")
+          .points(.Is(false))
+          .row(.Is(true), loc="ui/src/glass/liquid_slider.pion:796:11-796:79")
+          .lines_up(.Is(Some(view::Along::Middle)), loc="ui/src/glass/liquid_slider.pion:797:11-797:106")
+          .lies_along(.Is(view::Lies::Middle), loc="ui/src/glass/liquid_slider.pion:798:11-798:101")
+          .padding(.Is((8.0, 3.0, 8.0, 3.0)), loc="ui/src/glass/liquid_slider.pion:799:11-799:99")
+          .radius(.Is(11.0), loc="ui/src/glass/liquid_slider.pion:800:11-800:82")
+          .ground(.By(fn() { colors().content }), loc="ui/src/glass/liquid_slider.pion:801:11-801:104")
+          .alpha(.By(fn() { clamp(dd.pressed(bub), 0.0, 1.0) }), loc="ui/src/glass/liquid_slider.pion:802:11-802:119")
+          .scale(.By(fn() { lerp(0.92, 1.0, clamp(dd.pressed(bub), 0.0, 1.0)) }), about=.At(0.5, 1.0), loc="ui/src/glass/liquid_slider.pion:803:11-803:157")
+          .moved_by(fn(bw, bh, _at) {
+            let cur_tw = eff_tw()
+            let tx = thumb_x(cur_tw, dd.progress(bub))
+            (tx + cur_tw / 2.0 - bw / 2.0, -bh - 10.0)
+          }, fn(_bw, _bh) { dd.value.end() }, loc="ui/src/glass/liquid_slider.pion:804:11-808:99")
+          |> ignore
+          bub.box(fn(wt) {
+            wt
+            .words(.By(fn() { fmt_fn(live_val()) }), look=words_at(ctrl_type_caption, weight=weight_medium), loc="ui/src/glass/liquid_slider.pion:812:13-812:163")
+            .ink(.By(fn() { if is_dark() { black } else { white } }), loc="ui/src/glass/liquid_slider.pion:813:13-813:124")
+            |> ignore
+          }, loc="ui/src/glass/liquid_slider.pion:810:11-815:66")
+          |> ignore
+        }, loc="ui/src/glass/liquid_slider.pion:792:9-817:63")
+        Option::None => ()
+      }
+    }, loc=loc)
+  }, loc="ui/src/glass/liquid_slider.pion:719:3-821:57")
+}

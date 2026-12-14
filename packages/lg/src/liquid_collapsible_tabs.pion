@@ -1,0 +1,531 @@
+// Apple iOS 26 TabBarMinimizeBehavior scroll-collapsing floating liquid glass bottom tab bar.
+// Expanded state uses the exact same unified single-gesture engine (200ms hold refraction loupe,
+// drag-follow with lean=0.25, speed_stretch, bar_flung, and 4-layer zero-relayout ground_drawn)
+// as `liquid_bottom_tabs_node`, with icon + label per tab.
+// Minimized state smoothly springs the tab bar into a 46x46 orb and slides the trailing action
+// orb tightly alongside it at `x = lerp(bar_w + gap, h + gap, t)`.
+
+import "headless"
+import "motion"
+import "signals"
+import "ui"
+import "view"
+
+let ctab_h : Double = 46.0
+let ctab_r : Double = 23.0
+let ctab_gap : Double = 10.0
+let ctab_pad : Double = 4.0
+let ctab_lens_h : Double = 38.0
+
+fn ctab_smoothstep(lo : Double, hi : Double, x : Double) -> Double {
+  if hi <= lo {
+    return if x >= hi { 1.0 } else { 0.0 }
+  }
+  let u = clamp((x - lo) / (hi - lo), 0.0, 1.0)
+  u * u * (3.0 - 2.0 * u)
+}
+
+fn ctab_active_ink(d : Bool) -> Int64 {
+  if d { 0x40A9FFFFL } else { 0x0066CCFFL }
+}
+
+fn ctab_initial(name : String) -> String {
+  if name.length() > 0 { name.slice(0, 1) } else { "•" }
+}
+
+fn clamp_int(v : Int, lo : Int, hi : Int) -> Int {
+  if v < lo { lo } else if v > hi { hi } else { v }
+}
+
+pub fn liquid_collapsible_tabs_node(
+  parent : view::View,
+  tabs : Array[String],
+  chosen : () -> Int,
+  choose : (Int) -> Unit,
+  minimized : () -> Bool,
+  on_expand : () -> Unit,
+  on_action : () -> Unit,
+  reselect? : (Int) -> Unit,
+  action_label~ : () -> String = fn() { "Search" },
+  action_icon? : (view::View, () -> Int64) -> Unit,
+  faces? : Array[(view::View, () -> Int64) -> Unit],
+  compact_icons? : Array[(view::View, () -> Int64) -> Unit],
+  label~ : String = "Navigation",
+  expanded_width~ : Double = 300.0,
+  loc~ : String = "",
+) -> view::View {
+  let n = tabs.length()
+  let bar_w = if expanded_width < ctab_h * 2.0 { ctab_h * 2.0 } else { expanded_width }
+  let total_w = bar_w + ctab_gap + ctab_h
+  let min_way = motion::NodeWay::new(if signals::untracked(minimized) { 1.0 } else { 0.0 })
+  let action_press = motion::NodeWay::new(0.0)
+  let compact_press = motion::NodeWay::new(0.0)
+
+  // Unified tab bar gesture & spring state (matching liquid_bottom_tabs_node)
+  let (lens_shown, pill_alpha_shown, flex_shown, lens_ctrl) = tab_lens_new()
+  let ball_x = motion::NodeWay::new(tab_bar_centre(bar_w, n, signals::untracked(chosen)))
+  let current = ui::ref_new(signals::untracked(chosen))
+  let held_flag = ui::ref_new(false)
+  let drag_x = fref(-1.0)
+  let drag_last_vx = fref(0.0)
+  let felt_idx = ui::ref_new(signals::untracked(chosen))
+  let active_under = signals::signal(-1)
+
+  parent.box(loc=loc, fn(wrap : view::View) -> Unit {
+    wrap.reacts(at_start=false, minimized, fn(m : Bool) -> Unit {
+      if m {
+        held_flag.v = false
+        drag_x.v = -1.0
+        active_under.set(-1)
+        lens_ctrl.reset()
+      }
+      min_way.go(wrap, if m { 1.0 } else { 0.0 }, motion::snappy_damped)
+    })
+    let slide_ball_to = fn(idx : Int) -> Unit {
+      let goal_x = tab_bar_centre(bar_w, n, idx)
+      if ui::reduced_motion() {
+        ball_x.put(goal_x)
+        return
+      }
+      ball_x.go(wrap, goal_x, motion::spring(ratio=tab_bar_ball_zeta, stiffness=tab_bar_ball_tap_k, threshold=tab_bar_ball_rest))
+    }
+    let sync_drag = fn(px : Double, vx : Double, is_hold : Bool) -> Unit {
+      let goal_x = tab_bar_drag_target(bar_w, n, px)
+      drag_last_vx.v = vx
+      if ui::reduced_motion() {
+        ball_x.put(goal_x)
+        lens_ctrl.track_drag(wrap, bar_w, n, px, is_hold)
+      } else {
+        ball_x.go(wrap, goal_x, motion::spring(ratio=1.0, stiffness=tab_bar_ball_drag_k, threshold=tab_bar_ball_rest))
+        lens_ctrl.track_drag(wrap, bar_w, n, px, is_hold)
+      }
+    }
+    let finish_drag = fn(idx : Int, commit : Bool) -> Unit {
+      let clamped_i = clamp_int(idx, 0, if n > 0 { n - 1 } else { 0 })
+      held_flag.v = false
+      drag_x.v = -1.0
+      active_under.set(-1)
+      let target_i = if commit { clamped_i } else { signals::untracked(chosen) }
+      let dist = (tab_bar_centre(bar_w, n, target_i) - ball_x.value_at(wrap.cause_at())).abs()
+      let lvx = drag_last_vx.v
+      drag_last_vx.v = 0.0
+      lens_ctrl.end_hold(wrap, dist, lvx)
+      current.v = target_i
+      slide_ball_to(target_i)
+      if commit {
+        if target_i != signals::untracked(chosen) {
+          choose(target_i)
+        } else {
+          match reselect {
+            Some(f) => f(target_i)
+            None => ()
+          }
+        }
+      }
+    }
+    wrap.reacts(at_start=false, chosen, fn(i : Int) -> Unit {
+      if i != current.v && drag_x.v < 0.0 {
+        current.v = i
+        slide_ball_to(i)
+      }
+    })
+    wrap.width(view::Live::Is(Some(total_w))).height(view::Live::Is(Some(ctab_h))).shrink(view::Live::Is(0.0))
+    let capsule_shape = fn(node : view::View) -> view::GroundShape {
+      let t = clamp(min_way.shown(node), 0.0, 1.0)
+      let lift = if node.glass_solid() || ui::reduced_motion() { 0.0 } else { clamp(lens_shown(node), 0.0, 1.0) * (1.0 - t) }
+      let gr = 1.0 + tab_bar_press_growth * lift
+      let vw = lerp(bar_w, ctab_h, t) * gr
+      let vh = ctab_h * gr
+      let dw = vw - bar_w
+      let dh = vh - ctab_h
+      if dw.abs() < 0.01 && dh.abs() < 0.01 {
+        view::ground_as_laid
+      } else {
+        let dx = if t < 0.001 { (bar_w - vw) / 2.0 } else { 0.0 }
+        let dy = (ctab_h - vh) / 2.0
+        let r = vh / 2.0
+        view::GroundShape::{ dx, dy, dw, dh, corners: Some((r, r, r, r)) }
+      }
+    }
+    let action_x = fn(node : view::View) -> Double {
+      let t = clamp(min_way.shown(node), 0.0, 1.0)
+      lerp(bar_w + ctab_gap, ctab_h + ctab_gap, t)
+    }
+    let ball_shape = fn(node : view::View, _lens : Bool) -> view::GroundShape {
+      let ax = ball_x.shown(node)
+      let h_val = if node.glass_solid() { 0.0 } else { clamp(lens_shown(node), 0.0, 1.0) }
+      let flex = if ui::reduced_motion() { 0.0 } else { flex_shown(node) }
+      let (cx, sw, sh) = tab_bar_ball_frame(bar_w, n, ax, h_val, flex, ctab_h, !node.glass_solid() && !ui::reduced_motion())
+      let r = dmin(sw, sh) / 2.0
+      view::GroundShape::{
+        dx: cx - sw / 2.0,
+        dy: (ctab_h - sh) / 2.0,
+        dw: sw - tab_bar_ball_box_w,
+        dh: sh - tab_bar_ball_box_h,
+        corners: Some((r, r, r, r)),
+      }
+    }
+    // Layer 0: Outside shadows
+    wrap.box(fn(shadows : view::View) -> Unit {
+      shadows.over(view::Live::Is(true)).points(view::Live::Is(false))
+      shadows.box(fn(tab_sh : view::View) -> Unit {
+        let _ = tab_sh
+        .over(view::Live::Is(true))
+        .width(view::Live::Is(Some(bar_w)))
+        .height(view::Live::Is(Some(ctab_h)))
+        .radius(view::Live::Is(ctab_r))
+        .shadow(view::Live::By(fn() { glass_control_shadow_for(is_dark_in(tab_sh)) }))
+        .shadow_outside(view::Live::Is(true))
+        .ground_drawn(view::Live::By(fn() { capsule_shape(tab_sh) }))
+      })
+      let _ = shadows.box(fn(act_sh : view::View) -> Unit {
+        let _ = act_sh
+        .over(view::Live::Is(true))
+        .width(view::Live::Is(Some(ctab_h)))
+        .height(view::Live::Is(Some(ctab_h)))
+        .offset(view::Live::By(fn() { (action_x(act_sh), 0.0) }))
+        .radius(view::Live::Is(ctab_r))
+        .shadow(view::Live::By(fn() { glass_control_shadow_for(is_dark_in(act_sh)) }))
+        .shadow_outside(view::Live::Is(true))
+      })
+    })
+    // Layer 1: Tab capsule & sliding trailing action orb Liquid Glass surfaces
+    wrap.box(fn(tab_glass : view::View) -> Unit {
+      let _ = tab_glass
+      .over(view::Live::Is(true))
+      .points(view::Live::Is(false))
+      .width(view::Live::Is(Some(bar_w)))
+      .height(view::Live::Is(Some(ctab_h)))
+      .radius(view::Live::Is(ctab_r))
+      .glass(view::Live::By(fn() { Some(liquid_tab_bar_glass(adaptive=true, dark=is_dark_in(tab_glass))) }))
+      .edge(view::Live::By(fn() { if tab_glass.glass_solid() || ui::glass_solid() { liquid_solid_edge_for(is_dark_in(tab_glass)) } else { (0.0, clear) } }))
+      .ground_drawn(view::Live::By(fn() { capsule_shape(tab_glass) }))
+    })
+    wrap.box(fn(act_glass : view::View) -> Unit {
+      let _ = act_glass
+      .over(view::Live::Is(true))
+      .points(view::Live::Is(false))
+      .width(view::Live::Is(Some(ctab_h)))
+      .height(view::Live::Is(Some(ctab_h)))
+      .offset(view::Live::By(fn() { (action_x(act_glass), 0.0) }))
+      .radius(view::Live::Is(ctab_r))
+      .glass(view::Live::By(fn() { Some(liquid_tab_bar_glass(adaptive=true, dark=is_dark_in(act_glass))) }))
+      .edge(view::Live::By(fn() { if act_glass.glass_solid() || ui::glass_solid() { liquid_solid_edge_for(is_dark_in(act_glass)) } else { (0.0, clear) } }))
+      .scale(view::Live::By(fn() { 1.0 - 0.03 * clamp(action_press.shown(act_glass), 0.0, 1.0) }), about=view::Pivot::At(0.5, 0.5))
+    })
+    // Layer 2-4: Interactive foreground (expanded tabs with sliding ball + loupe, collapsed orb, sliding action orb)
+    let _ = wrap.box(fn(fg : view::View) -> Unit {
+      fg.over(view::Live::Is(true))
+      fg.show(
+        fn() { !minimized() },
+        fn(exp_host : view::View) -> Unit {
+          exp_host
+          .over(view::Live::Is(true))
+          .width(view::Live::Is(Some(bar_w)))
+          .height(view::Live::Is(Some(ctab_h)))
+          .points(view::Live::By(fn() { !minimized() }))
+          .alpha(view::Live::By(fn() { 1.0 - ctab_smoothstep(0.0, 0.45, min_way.shown(exp_host)) }))
+          // Resting sliding selection pill (under icons/labels, zero-relayout ground_drawn)
+          exp_host.box(fn(ball : view::View) -> Unit {
+            let _ = ball
+            .over(view::Live::Is(true))
+            .points(view::Live::Is(false))
+            .width(view::Live::Is(Some(tab_bar_ball_box_w)))
+            .height(view::Live::Is(Some(tab_bar_ball_box_h)))
+            .radius(view::Live::Is(ctab_lens_h / 2.0))
+            .ground(view::Live::By(fn() { tab_bar_selection_fill(is_dark_in(ball)) }))
+            .alpha(view::Live::By(fn() {
+              if ball.glass_solid() { 1.0 } else { pill_alpha_shown(ball) }
+            }))
+            .ground_drawn(view::Live::By(fn() { ball_shape(ball, false) }))
+          })
+          // Tab icons & labels row
+          headless::radio_group(
+            exp_host,
+            fn() { label },
+            chosen,
+            choose,
+            kind=headless::GroupKind::Tab,
+            fn(g : view::View, rg : headless::RadioGroup[Int]) -> Unit {
+              g
+              .row(view::Live::Is(true))
+              .width(view::Live::Is(Some(bar_w)))
+              .height(view::Live::Is(Some(ctab_h)))
+              .padding(view::Live::Is((tab_bar_edge, 0.0, tab_bar_edge, 0.0)))
+              let mut i = 0
+              while i < n {
+                let idx = i
+                let name = tabs[idx]
+                let face = match faces {
+                  Some(fs) => if idx < fs.length() { fs[idx] } else { tab_face(name) }
+                  None =>
+                  match compact_icons {
+                    Some(icons) =>
+                    if idx < icons.length() {
+                      let draw_ic = icons[idx]
+                      fn(f : view::View, ink : () -> Int64) -> Unit {
+                        draw_ic(f, ink)
+                        let _ = f.box(fn(w : view::View) -> Unit {
+                          let _ = w.words(view::Live::Is(name), look=words_at(type_tab)).ink(view::Live::By(ink))
+                        })
+                      }
+                    } else {
+                      tab_face(name)
+                    }
+                    None => tab_face(name)
+                  }
+                }
+                let hit_left = if idx == 0 { -tab_bar_edge } else { 0.0 }
+                let hit_right = if idx == n - 1 { -tab_bar_edge } else { 0.0 }
+                let tab_px = fn(lx : Double) -> Double {
+                  tab_bar_edge + idx.to_double() * tab_bar_item_w(bar_w, n) + hit_left + lx
+                }
+                let tab_v = liquid_bottom_tab_node(
+                  g,
+                  rg,
+                  idx,
+                  name,
+                  face,
+                  fn(_n : view::View) -> Double {
+                    let under = active_under.get()
+                    let lit_now = if under >= 0 { under == idx } else { chosen() == idx }
+                    if lit_now { 1.0 } else { 0.0 }
+                  },
+                  fn(nd : view::View) -> Double {
+                    if nd.glass_solid() || ui::reduced_motion() {
+                      return 1.0
+                    }
+                    let lift = clamp(lens_shown(nd), 0.0, 1.0)
+                    if lift <= 0.001 {
+                      return 1.0
+                    }
+                    let ax = ball_x.shown(nd)
+                    let flex = flex_shown(nd)
+                    let (cx, sw, _) = tab_bar_ball_frame(bar_w, n, ax, lift, flex, ctab_h, false)
+                    let gr = 1.0 + tab_bar_press_growth * lift
+                    gr * tab_bar_lens_glyph_zoom(tab_bar_centre(bar_w, n, idx) - cx, sw, lift)
+                  },
+                  height=ctab_h,
+                  hit_margin=(hit_left, 0.0, hit_right, 0.0),
+                  press=fn(d : view::Drag) -> Unit {
+                    let px = tab_px(d.x)
+                    held_flag.v = false
+                    felt_idx.v = signals::untracked(chosen)
+                    lens_ctrl.note_press(wrap, px)
+                  },
+                  hold=(
+                    tab_bar_hold_ms,
+                    fn(d : view::Drag) -> Unit {
+                      let px = tab_px(d.x)
+                      held_flag.v = true
+                      drag_x.v = px
+                      let j = tab_bar_nearest(bar_w, n, px)
+                      felt_idx.v = j
+                      active_under.set(j)
+                      ui::haptic(ui::Haptic::LongPress)
+                      sync_drag(px, 0.0, true)
+                    },
+                  ),
+                  tap=fn(d : view::Drag) -> Unit {
+                    let px = tab_px(d.x)
+                    held_flag.v = false
+                    drag_x.v = -1.0
+                    active_under.set(-1)
+                    let prev_sel = signals::untracked(chosen)
+                    let j = tab_bar_nearest(bar_w, n, px)
+                    let trip = (tab_bar_centre(bar_w, n, j) - ball_x.value_at(wrap.cause_at())).abs()
+                    current.v = j
+                    slide_ball_to(j)
+                    if j != prev_sel {
+                      lens_ctrl.trigger_tap_flight(wrap, trip)
+                      ui::haptic(ui::Haptic::TextHandleMove)
+                      choose(j)
+                    } else {
+                      match reselect {
+                        Some(f) => f(j)
+                        None => ()
+                      }
+                    }
+                  },
+                  drag=fn(d : view::Drag) -> Unit {
+                    let px = tab_px(d.x)
+                    match d.kind {
+                      Down | Moved => {
+                        held_flag.v = false
+                        drag_x.v = px
+                        let j = tab_bar_nearest(bar_w, n, px)
+                        if j != felt_idx.v {
+                          ui::haptic(ui::Haptic::TextHandleMove)
+                          felt_idx.v = j
+                        }
+                        active_under.set(j)
+                        sync_drag(px, d.vx(), false)
+                      }
+                      Up => {
+                        let target_px = if held_flag.v {
+                          px
+                        } else {
+                          tab_bar_flung(px, d.vx(), bar_w, n)
+                        }
+                        let j = tab_bar_nearest(bar_w, n, target_px)
+                        finish_drag(j, true)
+                      }
+                      Off => finish_drag(signals::untracked(chosen), false)
+                    }
+                  },
+                )
+                match reselect {
+                  Some(f) => {
+                    let _ = tab_v.on_press(fn() {
+                      if signals::untracked(chosen) != idx {
+                        choose(idx)
+                      } else {
+                        f(idx)
+                      }
+                    })
+                  }
+                  None => ()
+                }
+                i += 1
+              }
+            },
+          )
+          // Clear lifted liquid glass loupe over icons/labels
+          let _ = exp_host.box(fn(lens : view::View) -> Unit {
+            let _ = lens
+            .over(view::Live::Is(true))
+            .points(view::Live::Is(false))
+            .width(view::Live::Is(Some(tab_bar_ball_box_w)))
+            .height(view::Live::Is(Some(tab_bar_ball_box_h)))
+            .radius(view::Live::Is(ctab_lens_h / 2.0))
+            .glass(view::Live::By(fn() {
+              if lens.glass_solid() {
+                None
+              } else {
+                let h = clamp(lens_shown(lens), 0.0, 1.0)
+                if h > 0.001 {
+                  Some(liquid_tab_lens_still_glass(h, dark=is_dark_in(lens)))
+                } else {
+                  None
+                }
+              }
+            }))
+            .shadow(view::Live::By(fn() {
+              let h = clamp(lens_shown(lens), 0.0, 1.0)
+              if h > 0.001 && !lens.glass_solid() {
+                let (s, dy, ink) = tab_bar_lens_shadow(is_dark_in(lens))
+                (s * h, dy * h, alpha(ink, dmin(1.0, h / 0.5)))
+              } else {
+                (0.0, 0.0, clear)
+              }
+            }))
+            .shadow_outside(view::Live::Is(true))
+            .alpha(view::Live::By(fn() {
+              if lens.glass_solid() {
+                0.0
+              } else {
+                let h = clamp(lens_shown(lens), 0.0, 1.0)
+                if h > 0.001 { 1.0 } else { 0.0 }
+              }
+            }))
+            .ground_drawn(view::Live::By(fn() { ball_shape(lens, true) }))
+          })
+        },
+        leave=220.0,
+      )
+      fg.show(
+        fn() { minimized() },
+        fn(min_host : view::View) -> Unit {
+          min_host
+          .over(view::Live::Is(true))
+          .width(view::Live::Is(Some(ctab_h)))
+          .height(view::Live::Is(Some(ctab_h)))
+          .points(view::Live::By(fn() { minimized() }))
+          .alpha(view::Live::By(fn() { ctab_smoothstep(0.45, 0.9, min_way.shown(min_host)) }))
+          let _ = headless::button(
+            min_host,
+            fn() {
+              let idx = clamp_int(chosen(), 0, if n > 0 { n - 1 } else { 0 })
+              let active = if idx < n { tabs[idx] } else { label }
+              "Expand \{active}"
+            },
+            fn(_e) -> Unit { on_expand() },
+            fn(b : view::View, btn : headless::Button) -> Unit {
+              b.reacts(at_start=false, fn() { btn.pressed() }, fn(p : Bool) -> Unit {
+                compact_press.go(b, if p { 1.0 } else { 0.0 }, motion::backdrop_press_spring)
+              })
+              b
+              .width(view::Live::Is(Some(ctab_h)))
+              .height(view::Live::Is(Some(ctab_h)))
+              .radius(view::Live::Is(ctab_r))
+              .lines_up(view::Live::Is(Some(view::Along::Middle)))
+              .lies_along(view::Live::Is(view::Lies::Middle))
+              .scale(view::Live::By(fn() { 1.0 - 0.03 * clamp(compact_press.shown(b), 0.0, 1.0) }), about=view::Pivot::At(0.5, 0.5))
+              let active_ink = fn() -> Int64 { ctab_active_ink(is_dark_in(b)) }
+              b.pick(fn() { clamp_int(chosen(), 0, if n > 0 { n - 1 } else { 0 }) }, at_once=true, fn(slot : view::View, idx : Int) -> Unit {
+                slot.lines_up(view::Live::Is(Some(view::Along::Middle))).lies_along(view::Live::Is(view::Lies::Middle))
+                let drew = match compact_icons {
+                  Some(icons) =>
+                  if idx < icons.length() {
+                    icons[idx](slot, active_ink)
+                    true
+                  } else {
+                    false
+                  }
+                  None => false
+                }
+                if !drew {
+                  let _ = slot.box(fn(w : view::View) -> Unit {
+                    let glyph = if idx < n { ctab_initial(tabs[idx]) } else { "•" }
+                    let _ = w.words(view::Live::Is(glyph), look=words_at(16.0, weight=weight_medium)).ink(view::Live::By(active_ink))
+                  })
+                }
+              })
+              lg_inset_focus_ring(b, fn() { btn.focus_shown() })
+            },
+          )
+        },
+        leave=220.0,
+      )
+      // Trailing action/search orb: slides smoothly alongside the tab bar as it collapses
+      let _ = fg.box(fn(act_host : view::View) -> Unit {
+        act_host
+        .over(view::Live::Is(true))
+        .width(view::Live::Is(Some(ctab_h)))
+        .height(view::Live::Is(Some(ctab_h)))
+        .offset(view::Live::By(fn() { (action_x(act_host), 0.0) }))
+        let _ = headless::button(
+          act_host,
+          action_label,
+          fn(_e) -> Unit { on_action() },
+          fn(b : view::View, btn : headless::Button) -> Unit {
+            b.reacts(at_start=false, fn() { btn.pressed() }, fn(p : Bool) -> Unit {
+              action_press.go(b, if p { 1.0 } else { 0.0 }, motion::backdrop_press_spring)
+            })
+            b
+            .width(view::Live::Is(Some(ctab_h)))
+            .height(view::Live::Is(Some(ctab_h)))
+            .radius(view::Live::Is(ctab_r))
+            .lines_up(view::Live::Is(Some(view::Along::Middle)))
+            .lies_along(view::Live::Is(view::Lies::Middle))
+            .scale(view::Live::By(fn() { 1.0 - 0.03 * clamp(action_press.shown(b), 0.0, 1.0) }), about=view::Pivot::At(0.5, 0.5))
+            let ink = fn() -> Int64 { colors_in(b).content }
+            match action_icon {
+              Some(draw) => draw(b, ink)
+              None => {
+                let _ = b.box(fn(ic : view::View) -> Unit {
+                  let _ = ic
+                  .width(view::Live::Is(Some(16.0)))
+                  .height(view::Live::Is(Some(16.0)))
+                  .shrink(view::Live::Is(0.0))
+                  .shapes(view::Live::By(fn() { ctrl_search_shapes(16.0, ink()) }))
+                })
+              }
+            }
+            lg_inset_focus_ring(b, fn() { btn.focus_shown() })
+          },
+        )
+      })
+    })
+  })
+}

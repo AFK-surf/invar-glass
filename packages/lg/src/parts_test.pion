@@ -1,0 +1,1376 @@
+// Unit tests for packages/lg: button, interactive highlight, toggle, slider, bottom tabs, dialog, damped drag,
+// and glass rendering stability. Ported from libs/liquid-glass/src/lg/parts_wbtest.pion.
+
+import "signals"
+import "ui"
+import "view"
+
+let springs_out : Double = 1000.0
+let a_frame : Double = ui::input_step_ms
+
+fn lg_case(
+  make : (view::View) -> Unit,
+  dark~ : Bool = false,
+  w~ : Double = 800.0,
+  h~ : Double = 600.0,
+  finger~ : Bool = false,
+) -> ui::Tester {
+  set_dark(Some(dark))
+  ui::Tester::tree(
+    fn(root : view::View) -> Unit {
+      let _ = root.box(fn(page) {
+        page
+        .grow(view::Live::Is(1.0))
+        .padding(view::Live::Is((40.0, 40.0, 40.0, 40.0)))
+        .gap(view::Live::Is(24.0))
+        .lines_up(view::Live::Is(Some(view::Along::Start)))
+        .ground(view::Live::By(fn() { if is_dark() { 0x202024FFL } else { 0x8899AAFFL } }))
+        make(page)
+      })
+    },
+    w=w,
+    h=h,
+    theme=ui_theme,
+    // (a finger on iOS when `finger`, else the pointer on a desktop)
+    platform=if finger { 1 } else { 0 },
+    pointing=if finger { ui::Pointing::Finger } else { ui::Pointing::Mouse },
+    native=if finger { ui::Pointing::Finger } else { ui::Pointing::Mouse },
+    dark=dark,
+  )
+}
+
+fn require_drawn(t : ui::Tester, name : String, role : view::Role) -> view::Drawn {
+  match t.drawn_by_name(name, role=role) {
+    Some(d) => d
+    None => {
+      debug_assert(false, "expected drawn node \{name}")
+      t.drawn()[0]
+    }
+  }
+}
+
+fn require_button_pill(t : ui::Tester, btn : view::Drawn) -> view::Drawn {
+  let ds = t.drawn()
+  let mut seen = false
+  let mut i = 0
+  while i < ds.length() {
+    let d = ds[i]
+    if d.id == btn.id {
+      seen = true
+    } else if seen && (d.x - btn.x).abs() < 0.01 && (d.w - btn.w).abs() < 0.01 && d.y >= btn.y - 0.01 && d.y + d.h <= btn.y + btn.h + 0.01 {
+      return d
+    }
+    i += 1
+  }
+  debug_assert(false, "expected inner visual capsule for button")
+  btn
+}
+
+test "lg_liquid_button_press_and_drag_cancel" {
+  let pressed = ui::ref_new(0)
+  let t = lg_case(fn(p) {
+    let _ = liquid_button_node(p, fn() { "Send" }, fn() { pressed.v = pressed.v + 1 })
+  })
+  let d = require_drawn(t, "Send", view::Role::Button)
+  let pill = require_button_pill(t, d)
+  let x = d.x + d.w / 2.0
+  let y = d.y + d.h / 2.0
+  t.tap(x, y)
+  t.key(ui::key_tab)
+  t.enter()
+  let after_keys = pressed.v
+  t.drag(x, y, x + 400.0, y + 200.0)
+  t.run_shown(springs_out)
+  debug_assert(after_keys == 2, "tap + Tab/Enter must press button twice")
+  debug_assert(pressed.v == 2, "drag released outside button must not press")
+  debug_assert((d.h - 36.0).abs() < 0.01, "button hit height must reach 36pt")
+  debug_assert((pill.h - 36.0).abs() < 0.01, "default button visual capsule height must be 36pt")
+  t.dispose()
+}
+
+test "lg_liquid_button_interactive_highlight" {
+  let light = InteractiveHighlight::new()
+  let t = lg_case(fn(p) {
+    let _ = liquid_button_node(p, fn() { "Send" }, fn() { () }, light=light)
+  })
+  let d = require_drawn(t, "Send", view::Role::Button)
+  t.press_at(d.x + 10.0, d.y + d.h / 2.0)
+  t.run_shown(springs_out)
+  let node = match light.node.v {
+    Some(n) => n
+    None => { debug_assert(false, "light node must be attached"); t.dispose(); return }
+  }
+  let held_p = light.pressed(node) > 0.99
+  let held_spot = light.spot(node, d.w, d.h).0 < 20.0
+  t.move_to(d.x + 60.0, d.y + d.h / 2.0)
+  t.frame(ms=a_frame)
+  let (dx, _) = light.offset(node)
+  let (tx, _, sx, sy) = light.stretch(node)
+  t.release(d.x + 60.0, d.y + d.h / 2.0)
+  t.run_shown(springs_out)
+  debug_assert(held_p && held_spot, "button light must rise and track finger spot")
+  debug_assert(dx > 0.0 && tx > 0.0 && sx > sy, "horizontal drag must offset and stretch wider than tall")
+  debug_assert(light.pressed(node) < 0.001, "light must settle after release")
+  t.dispose()
+}
+
+test "lg_liquid_toggle_tap_key_and_drag" {
+  let on = signals::signal(false)
+  let t = lg_case(fn(p) {
+    let _ = liquid_toggle_node(p, fn() { on.get() }, fn(v) { on.set(v) }, fn() { "Wi-Fi" })
+  })
+  let d = require_drawn(t, "Wi-Fi", view::Role::Switch)
+  t.tap(d.x + 20.0, d.y + d.h / 2.0)
+  t.run_shown(springs_out)
+  let tapped = on.get()
+  t.key(ui::key_tab)
+  t.key(ui::key_space)
+  t.run_shown(springs_out)
+  let spaced = on.get()
+  t.drag(d.x + 16.0, d.y + d.h / 2.0, d.x + 16.0 + 12.0, d.y + d.h / 2.0)
+  t.run_shown(springs_out)
+  let dragged_on = on.get()
+  t.drag(d.x + 32.0, d.y + d.h / 2.0, d.x + 32.0 - 7.0, d.y + d.h / 2.0)
+  t.run_shown(springs_out)
+  debug_assert(tapped, "tap must turn toggle on")
+  debug_assert(!spaced, "space key must turn toggle off")
+  debug_assert(dragged_on, "drag past half must turn toggle on")
+  debug_assert(on.get(), "short reverse drag under half must keep toggle on")
+  t.dispose()
+}
+
+test "lg_liquid_toggle_thumb_glass_while_held" {
+  let on = signals::signal(false)
+  let drag = DampedDrag::new(0.0, lo=0.0, hi=1.0, held_scale=thumb_held_scale)
+  let t = lg_case(fn(p) {
+    let _ = liquid_toggle_node(p, fn() { on.get() }, fn(v) { on.set(v) }, fn() { "Wi-Fi" }, drag=drag)
+  })
+  let node = match drag.node.v {
+    Some(n) => n
+    None => { debug_assert(false, "drag node must be attached"); t.dispose(); return }
+  }
+  let rest_p = drag.pressed(node)
+  let rest_j = drag.jelly(node, 50.0)
+  let d = require_drawn(t, "Wi-Fi", view::Role::Switch)
+  t.press_at(d.x + 20.0, d.y + d.h / 2.0)
+  t.run_shown(springs_out)
+  let held_p = drag.pressed(node) > 0.999
+  let held_s = drag.jelly(node, 50.0).0 > 1.17
+  t.release(d.x + 20.0, d.y + d.h / 2.0)
+  t.run_shown(springs_out)
+  debug_assert(rest_p == 0.0 && rest_j.0 == 1.0 && rest_j.1 == 1.0, "thumb at rest must have zero press and 1x scale")
+  debug_assert(held_p && held_s, "held thumb must reach full glass press and ~1.18x scale")
+  debug_assert(drag.pressed(node) < 0.001 && drag.value(node) > 0.999, "released toggle must settle on")
+  t.dispose()
+}
+
+test "lg_liquid_toggle_vertical_slip_tap_cancel_overdrag_and_controlled" {
+  // 1. Tap with slight vertical slip (> touch_slop) + minor horizontal jitter (<= touch_slop) inside hit box must toggle.
+  let on = signals::signal(false)
+  let drag = DampedDrag::new(0.0, lo=0.0, hi=1.0, held_scale=thumb_held_scale)
+  let t = lg_case(fn(p) {
+    let _ = liquid_toggle_node(p, fn() { on.get() }, fn(v) { on.set(v) }, fn() { "Public link" }, drag=drag)
+  })
+  let node = match drag.node.v {
+    Some(n) => n
+    None => { debug_assert(false, "drag node must be attached"); t.dispose(); return }
+  }
+  let d = require_drawn(t, "Public link", view::Role::Switch)
+  let cx = d.x + d.w / 2.0
+  let cy = d.y + d.h / 2.0
+  // Vertical slip (+8pt > 6pt desktop slop) + 1pt horizontal jitter, still inside 36pt hit height -> toggles ON.
+  t.drag(cx, cy - 4.0, cx + 1.0, cy + 4.0)
+  t.run_shown(springs_out)
+  debug_assert(on.get(), "vertical slip + 1pt horizontal jitter inside toggle must toggle on")
+  // Pure vertical slip (+8pt, 0pt horizontal) inside toggle -> toggles OFF.
+  t.drag(cx, cy - 4.0, cx, cy + 4.0)
+  t.run_shown(springs_out)
+  debug_assert(!on.get(), "pure vertical slip inside toggle must toggle off")
+  // Pulling down outside hit rect (dy=+50pt, not stolen by a scroller) keeps press/lens active and toggles on release.
+  t.press_at(cx, cy)
+  t.move_to(cx + 1.0, cy + 50.0)
+  t.run_shown(20.0)
+  debug_assert(drag.pressing(), "pulling down on toggle must keep lens pressed while held")
+  t.release(cx + 1.0, cy + 50.0)
+  t.run_shown(springs_out)
+  debug_assert(on.get() && !drag.pressing() && drag.value(node) > 0.99, "pulling down on toggle and releasing must toggle on, not cancel")
+  // Pulling down (dy=+50pt) then dragging left (-16pt) tracks horizontally and turns toggle OFF.
+  t.press_at(cx, cy)
+  t.move_to(cx, cy + 50.0)
+  t.move_to(cx - 16.0, cy + 50.0)
+  t.release(cx - 16.0, cy + 50.0)
+  t.run_shown(springs_out)
+  debug_assert(!on.get(), "pulling down then dragging left past half must turn toggle off")
+  // Over-drag past end (+40pt) and pull back 15pt (still +25pt > drag_dist from press anchor) -> stays ON.
+  t.press_at(cx, cy)
+  t.move_to(cx + 40.0, cy)
+  t.move_to(cx + 25.0, cy)
+  t.release(cx + 25.0, cy)
+  t.run_shown(springs_out)
+  debug_assert(on.get(), "over-drag past end then partial pullback must still anchor to press origin and turn on")
+  // Deliberate clamped-end drag (+20pt right while ON) stays ON (never flips backwards).
+  t.drag(d.x + 6.0, cy, d.x + 26.0, cy)
+  t.run_shown(springs_out)
+  debug_assert(on.get(), "deliberate +20pt right drag while ON must keep toggle on")
+  // Clamped-direction micro-slip (+9pt < half right while ON, inside switch) -> toggles OFF.
+  t.drag(cx - 6.0, cy, cx + 3.0, cy)
+  t.run_shown(springs_out)
+  debug_assert(!on.get(), "clamped-direction right micro-slip while ON inside toggle must toggle off")
+  // Deliberate clamped-end drag (-16pt left while OFF) stays OFF (never flips backwards).
+  t.drag(d.x + d.w - 6.0, cy, d.x + d.w - 22.0, cy)
+  t.run_shown(springs_out)
+  debug_assert(!on.get(), "deliberate -16pt left drag while OFF must keep toggle off")
+  // Clamped-direction micro-slip (-9pt < half left while OFF, inside switch) -> toggles ON.
+  t.drag(cx + 6.0, cy, cx - 3.0, cy)
+  t.run_shown(springs_out)
+  debug_assert(on.get(), "clamped-direction left micro-slip while OFF inside toggle must toggle on")
+  // Fast single-shot Down -> Up click with -8pt horizontal slip (< half, no Moved drag frames) inside switch -> toggles OFF.
+  t.press_at(cx + 4.0, cy)
+  t.release(cx - 4.0, cy)
+  t.run_shown(springs_out)
+  debug_assert(!on.get(), "fast single-shot click with -8pt horizontal slip inside toggle must toggle off")
+  // Drag past half (+18pt) then pull back (+4pt) -> cancels cleanly, stays OFF.
+  t.press_at(cx - 10.0, cy)
+  t.move_to(cx + 8.0, cy)
+  t.move_to(cx - 6.0, cy)
+  t.release(cx - 6.0, cy)
+  t.run_shown(springs_out)
+  debug_assert(!on.get(), "drag past half then pull back under half must stay off")
+  t.dispose()
+
+  // 2. Default controlled=true async switch (matching downstream <lg::Toggle> without explicit controlled arg):
+  //    rejected/pending turn rolls back visual fraction and keeps subsequent taps working; delayed commit slides to on.
+  let auth = signals::signal(false)
+  let calls = ui::ref_new(0)
+  let dd_c = DampedDrag::new(0.0, lo=0.0, hi=1.0, held_scale=thumb_held_scale)
+  let tc = lg_case(fn(p) {
+    let _ = Toggle(
+      p,
+      on_by=fn() { auth.get() },
+      on_change=fn(want : Bool) -> Unit {
+        if want {
+          calls.v = calls.v + 1
+        }
+      },
+      label=view::Live::Is("Async link"),
+      drag=dd_c,
+    )
+  })
+  let nc = match dd_c.node.v {
+    Some(n) => n
+    None => { debug_assert(false, "controlled drag node must be attached"); tc.dispose(); return }
+  }
+  let dc = require_drawn(tc, "Async link", view::Role::Switch)
+  tc.tap(dc.x + dc.w / 2.0, dc.y + dc.h / 2.0)
+  tc.run_shown(springs_out)
+  debug_assert(calls.v == 1, "first async tap must invoke on_change(true)")
+  debug_assert(dd_c.value(nc) < 0.01 && dd_c.pressed(nc) < 0.001, "default controlled async tap must roll thumb back to authority off")
+  // Second tap still requests true cleanly (no permanent desync).
+  tc.tap(dc.x + dc.w / 2.0, dc.y + dc.h / 2.0)
+  tc.run_shown(springs_out)
+  debug_assert(calls.v == 2 && dd_c.value(nc) < 0.01, "second async tap must still invoke on_change(true)")
+  // Async response finally commits auth=true -> reacts smoothly slides thumb to 1.0.
+  auth.set(true)
+  tc.run_shown(springs_out)
+  debug_assert(dd_c.value(nc) > 0.99, "async authority commit must slide controlled toggle to on")
+  tc.dispose()
+
+  // 2b. Explicit controlled=false optimistic toggle keeps from_fraction anchored to visual fraction (no jump on drag).
+  let dd_u = DampedDrag::new(0.0, lo=0.0, hi=1.0, held_scale=thumb_held_scale)
+  let tu = lg_case(fn(p) {
+    let _ = liquid_toggle_node(p, fn() { false }, fn(_v) { () }, fn() { "Optimistic" }, controlled=false, drag=dd_u)
+  })
+  let nu = match dd_u.node.v {
+    Some(n) => n
+    None => { debug_assert(false, "optimistic drag node must be attached"); tu.dispose(); return }
+  }
+  let du = require_drawn(tu, "Optimistic", view::Role::Switch)
+  tu.tap(du.x + du.w / 2.0, du.y + du.h / 2.0)
+  tu.run_shown(springs_out)
+  debug_assert(dd_u.value(nu) > 0.99, "explicit controlled=false tap flips optimistically to 1.0")
+  // Dragging -7pt left (under half from visual 1.0) must keep thumb at 1.0 instead of snapping back to on()=0.0.
+  tu.drag(du.x + du.w / 2.0, du.y + du.h / 2.0, du.x + du.w / 2.0 - 7.0, du.y + du.h / 2.0)
+  tu.run_shown(springs_out)
+  debug_assert(dd_u.value(nu) > 0.99, "explicit controlled=false short drag must anchor to visual fraction, not authority")
+  tu.dispose()
+
+  // 3. Unmounting toggle inside on_change and disabling mid-press must not trap lens or panic.
+  let shown = signals::signal(true)
+  let dis = signals::signal(false)
+  let dd_d = DampedDrag::new(0.0, lo=0.0, hi=1.0, held_scale=thumb_held_scale)
+  let td = lg_case(fn(p) {
+    p.show(fn() { shown.get() }, fn(box : view::View) -> Unit {
+      let _ = liquid_toggle_node(box, fn() { false }, fn(_v) { shown.set(false) }, fn() { "Ephemeral" })
+    })
+    let _ = liquid_toggle_node(p, fn() { false }, fn(_v) { () }, fn() { "MidDisable" }, disabled=fn() { dis.get() }, drag=dd_d)
+  })
+  let de = require_drawn(td, "Ephemeral", view::Role::Switch)
+  td.tap(de.x + de.w / 2.0, de.y + de.h / 2.0)
+  td.run_shown(springs_out)
+  debug_assert(!shown.get(), "toggle unmounted during turn must complete cleanly")
+  let dm = require_drawn(td, "MidDisable", view::Role::Switch)
+  let nm = match dd_d.node.v {
+    Some(n) => n
+    None => { debug_assert(false, "mid-disable drag node must be attached"); td.dispose(); return }
+  }
+  td.press_at(dm.x + dm.w / 2.0, dm.y + dm.h / 2.0)
+  td.run_shown(springs_out)
+  dis.set(true)
+  td.release(dm.x + dm.w / 2.0, dm.y + dm.h / 2.0)
+  td.run_shown(springs_out)
+  debug_assert(dd_d.pressed(nm) < 0.001, "disabling mid-press must cancel and drop lens")
+  td.dispose()
+}
+
+test "lg_liquid_toggle_and_segmented_hold_in_scroll_box_keeps_press_while_quick_swipe_scrolls" {
+  // Inside a mid-scrolled ui::scroll_box:
+  // 1. Holding >= 150ms then pulling down 50pt must keep press/lens active, not scroll, and toggle/commit on release.
+  // 2. A quick vertical swipe (< 150ms) across the control must still yield to the scroll_box without flipping state.
+  let on = signals::signal(false)
+  let sel = signals::signal(0)
+  let sc = view::Scroll::new()
+  let dd_t = DampedDrag::new(0.0, lo=0.0, hi=1.0, held_scale=thumb_held_scale)
+  let dd_s = DampedDrag::new(0.0, lo=0.0, hi=2.0, held_scale=1.0)
+  let t = lg_case(fn(p) {
+    p.fill() |> ignore
+    let _ = ui::scroll_box(p, fn(list : view::View) -> Unit {
+      list.gap(view::Live::Is(12.0))
+      for _ in 0..<3 {
+        list.box(fn(b : view::View) { b.height(view::Live::Is(Some(60.0))) |> ignore }) |> ignore
+      }
+      let _ = liquid_toggle_node(list, fn() { on.get() }, fn(v) { on.set(v) }, fn() { "Scrolled Switch" }, drag=dd_t)
+      let _ = liquid_segmented_node(list, fn() { ["A", "B", "C"] }, fn() { sel.get() }, fn(i) { sel.set(i) }, width=240.0, drag=dd_s)
+      for _ in 0..<20 {
+        list.box(fn(b : view::View) { b.height(view::Live::Is(Some(60.0))) |> ignore }) |> ignore
+      }
+    }, scroll=sc)
+  })
+  sc.put(200.0)
+  t.run_shown(600.0)
+  let at0 = sc.drawn_now()
+  // (a) Toggle: hold 200ms then pull down 50pt -> stays pressed, 0 scroll, toggles ON.
+  let dt = require_drawn(t, "Scrolled Switch", view::Role::Switch)
+  let tcx = dt.x + dt.w / 2.0
+  let tcy = dt.y + dt.h / 2.0
+  t.press_at(tcx, tcy)
+  t.run_shown(200.0)
+  let mut held_all = true
+  for i in 1..=20 {
+    t.move_to(tcx, tcy + 50.0 * i.to_double() / 20.0)
+    t.run_shown(8.0)
+    if !dd_t.pressing() {
+      held_all = false
+    }
+  }
+  let at1 = sc.drawn_now()
+  t.release(tcx, tcy + 50.0)
+  t.run_shown(springs_out)
+  debug_assert(held_all, "holding toggle >= 150ms then pulling down in scroll_box must keep lens pressed throughout")
+  debug_assert((at1 - at0).abs() < 0.5, "holding toggle >= 150ms then pulling down must not scroll list")
+  debug_assert(on.untracked(), "releasing held toggle after pull-down in scroll_box must toggle on")
+
+  // (b) Segmented: hold 200ms on unselected segment "B" then pull down 50pt -> stays pressed, 0 scroll, selects 1.
+  let ds = match t.drawn_by_name("Segmented Control") {
+    Some(d) => d
+    None => { debug_assert(false, "segmented control must be drawn"); t.dispose(); return }
+  }
+  let scx = ds.x + ds.w * 0.5
+  let scy = ds.y + ds.h / 2.0
+  t.press_at(scx, scy)
+  t.run_shown(200.0)
+  let mut seg_held_all = true
+  for i in 1..=20 {
+    t.move_to(scx, scy + 50.0 * i.to_double() / 20.0)
+    t.run_shown(8.0)
+    if !dd_s.pressing() {
+      seg_held_all = false
+    }
+  }
+  let at2 = sc.drawn_now()
+  t.release(scx, scy + 50.0)
+  t.run_shown(springs_out)
+  debug_assert(seg_held_all, "holding segmented >= 150ms then pulling down in scroll_box must keep lens pressed")
+  debug_assert((at2 - at1).abs() < 0.5, "holding segmented >= 150ms then pulling down must not scroll list")
+  debug_assert(sel.untracked() == 1, "releasing held segmented after pull-down in scroll_box must select B")
+
+  // (c) Quick vertical swipe (< 150ms) over toggle & segmented still yields to scroll_box without flipping state.
+  let dt2 = require_drawn(t, "Scrolled Switch", view::Role::Switch)
+  t.press_at(dt2.x + dt2.w / 2.0, dt2.y + dt2.h / 2.0)
+  t.run_shown(16.0)
+  for i in 1..=10 {
+    t.move_to(dt2.x + dt2.w / 2.0, dt2.y + dt2.h / 2.0 + 50.0 * i.to_double() / 10.0)
+    t.run_shown(8.0)
+  }
+  t.release(dt2.x + dt2.w / 2.0, dt2.y + dt2.h / 2.0 + 50.0)
+  t.run_shown(springs_out)
+  debug_assert((sc.drawn_now() - at2).abs() > 10.0, "quick vertical swipe across toggle must still scroll list")
+  debug_assert(on.untracked(), "quick scroll swipe over toggle must cancel press without flipping state")
+  sc.put(200.0)
+  t.run_shown(600.0)
+  let at3 = sc.drawn_now()
+  let ds2 = match t.drawn_by_name("Segmented Control") {
+    Some(d) => d
+    None => { debug_assert(false, "segmented control must remain drawn"); t.dispose(); return }
+  }
+  t.press_at(ds2.x + ds2.w * (5.0 / 6.0), ds2.y + ds2.h / 2.0)
+  t.run_shown(16.0)
+  for i in 1..=10 {
+    t.move_to(ds2.x + ds2.w * (5.0 / 6.0), ds2.y + ds2.h / 2.0 + 50.0 * i.to_double() / 10.0)
+    t.run_shown(8.0)
+  }
+  t.release(ds2.x + ds2.w * (5.0 / 6.0), ds2.y + ds2.h / 2.0 + 50.0)
+  t.run_shown(springs_out)
+  debug_assert((sc.drawn_now() - at3).abs() > 10.0, "quick vertical swipe across segmented must still scroll list")
+  debug_assert(sel.untracked() == 1, "quick scroll swipe over unselected segment C must cancel without selecting C")
+  t.dispose()
+
+  // (d) Slow tap (>= 150ms hold in place, including 250ms and 300ms near-end spring windows) and
+  //     drag-then-pause-300ms release must never strand the lens in pressing() == true.
+  for hold_ms in [160.0, 250.0, 300.0, 400.0] {
+    let seg_sel = signals::signal(0)
+    let dd_slow = DampedDrag::new(0.0, lo=0.0, hi=2.0, held_scale=1.0)
+    let ts = lg_case(fn(p) {
+      let _ = liquid_segmented_node(p, fn() { ["A", "B", "C"] }, fn() { seg_sel.get() }, fn(i) { seg_sel.set(i) }, width=240.0, drag=dd_slow)
+    })
+    let d_seg = match ts.drawn_by_name("Segmented Control") {
+      Some(d) => d
+      None => { debug_assert(false, "slow tap segmented control must be drawn"); ts.dispose(); return }
+    }
+    let sx = d_seg.x + d_seg.w * (5.0 / 6.0)
+    let sy = d_seg.y + d_seg.h / 2.0
+    ts.press_at(sx, sy)
+    ts.run_shown(hold_ms)
+    ts.release(sx, sy)
+    ts.run_shown(3000.0)
+    debug_assert(seg_sel.untracked() == 2, "slow tap on segment C must select C")
+    debug_assert(!dd_slow.pressing() && dd_slow.pressed_now() < 0.001, "slow tap must release lens completely")
+    // Also exercise settle_to (dragged) at the exact near-end window (pause 300ms after reaching A then release).
+    let ax = d_seg.x + d_seg.w * (1.0 / 6.0)
+    ts.press_at(sx, sy)
+    ts.move_to(ax, sy)
+    ts.run_shown(hold_ms)
+    ts.release(ax, sy)
+    ts.run_shown(3000.0)
+    debug_assert(seg_sel.untracked() == 0, "drag-and-pause to segment A must select A")
+    debug_assert(!dd_slow.pressing() && dd_slow.pressed_now() < 0.001, "drag-and-pause release must not strand lens")
+    ts.dispose()
+  }
+}
+
+test "lg_liquid_slider_keys_drag_and_track_tap" {
+  let level = signals::signal(50.0)
+  let t = lg_case(fn(p) {
+    let _ = p.box(fn(b) {
+      b.width(view::Live::Is(Some(400.0)))
+      let _ = liquid_slider_node(b, fn() { level.get() }, fn(v) { level.set(v) }, fn() { "Volume" })
+    })
+  })
+  let d = require_drawn(t, "Volume", view::Role::Slider)
+  t.key(ui::key_tab)
+  t.key(ui::key_code_right)
+  let keyed = level.get()
+  t.key(ui::key_code_home)
+  let home = level.get()
+  t.run_shown(springs_out)
+  t.drag(d.x + 5.0, d.y + d.h / 2.0, d.x + 105.0, d.y + d.h / 2.0)
+  t.run_shown(springs_out)
+  let dragged = level.get().round()
+  t.tap(d.x + d.w * 0.75, d.y + d.h / 2.0)
+  t.run_shown(springs_out)
+  debug_assert((keyed - 51.0).abs() < 0.01, "Right arrow must step slider to 51")
+  debug_assert((home - 0.0).abs() < 0.01, "Home key must move slider to 0")
+  debug_assert((dragged - 25.0).abs() < 1.5, "100px drag on 400px track must move to ~25")
+  debug_assert((level.get().round() - 75.0).abs() < 1.5, "tap at 75% track must move to ~75")
+  t.dispose()
+}
+
+test "lg_liquid_bottom_tabs_keys_and_lens_drag" {
+  let chosen = signals::signal(0)
+  let t = lg_case(fn(p) {
+    let _ = p.box(fn(b) {
+      b.width(view::Live::Is(Some(408.0)))
+      let _ = liquid_bottom_tabs_node(b, ["Home", "Search", "Me"], fn() { chosen.get() }, fn(i) { chosen.set(i) }, label="Tabs")
+    })
+  })
+  let me = require_drawn(t, "Me", view::Role::Tab)
+  t.tap(me.x + me.w / 2.0, me.y + me.h / 2.0)
+  t.run_shown(springs_out)
+  let tapped_me = chosen.get()
+  t.key(ui::key_tab)
+  t.key(ui::key_code_left)
+  t.run_shown(springs_out)
+  let keyed = chosen.get()
+  let search = require_drawn(t, "Search", view::Role::Tab)
+  t.drag(search.x + search.w / 2.0, search.y + search.h / 2.0, search.x + search.w / 2.0 - 200.0, search.y + search.h / 2.0)
+  t.run_shown(springs_out)
+  debug_assert(tapped_me == 2, "tapping Me tab must select index 2")
+  debug_assert(keyed == 1, "Left arrow must move selection to Search (1)")
+  debug_assert(chosen.get() == 0, "dragging lens left over Home must select index 0")
+  t.dispose()
+}
+
+test "lg_liquid_dialog_escape_cancel_and_action" {
+  let open = signals::signal(true)
+  let acted = ui::ref_new(0)
+  let t = lg_case(fn(p) {
+    let _ = liquid_dialog_node(
+      p,
+      fn() { open.get() },
+      fn() { open.set(false) },
+      fn() { "Delete?" },
+      fn() { "It cannot be undone." },
+      on_action=fn() {
+        acted.v = acted.v + 1
+        open.set(false)
+      },
+    )
+  })
+  debug_assert(t.drawn_by_name("Delete?", role=view::Role::Dialog).is_some(), "open dialog must be present")
+  t.key(ui::key_escape)
+  t.run_shown(springs_out)
+  debug_assert(!open.get() && t.drawn_by_name("Delete?", role=view::Role::Dialog).is_none(), "Escape must close dialog")
+  open.set(true)
+  t.frame()
+  t.run_shown(springs_out)
+  t.tap_by_name("Cancel")
+  t.run_shown(springs_out)
+  debug_assert(!open.get(), "Cancel must close dialog")
+  open.set(true)
+  t.frame()
+  t.run_shown(springs_out)
+  t.tap_by_name("Okay")
+  t.run_shown(springs_out)
+  debug_assert(!open.get() && acted.v == 1, "Okay must invoke on_action and close dialog")
+  t.dispose()
+}
+
+test "lg_damped_drag_springs_and_jelly" {
+  let drag = DampedDrag::new(0.0, lo=0.0, hi=1.0, held_scale=1.5)
+  let n : signals::Ref[Option[view::View]] = ui::ref_new(None)
+  let t = lg_case(fn(p) {
+    let _ = p.box(fn(b) { n.v = Some(b) })
+  })
+  let node = match n.v {
+    Some(v) => v
+    None => { debug_assert(false, "node must exist"); t.dispose(); return }
+  }
+  drag.attach(node)
+  drag.press()
+  drag.update_value(0.5)
+  t.frame(ms=a_frame)
+  drag.update_value(1.0)
+  t.frame(ms=a_frame)
+  let (sx, sy) = drag.jelly(node, 50.0)
+  let going = drag.velocity(node) > 0.0 && sx > drag.scale_x.shown(node) && sy < drag.scale_y.shown(node)
+  drag.release()
+  t.run_shown(springs_out * 2.0)
+  debug_assert(going, "fast rightward drag must stretch wider and flatter")
+  debug_assert((drag.value(node) - 1.0).abs() < 0.001, "value must settle at 1.0")
+  debug_assert(drag.pressed(node).abs() < 0.001, "press must settle at 0.0")
+  debug_assert(drag.velocity(node).abs() < 0.001, "velocity must settle at 0.0")
+  t.dispose()
+}
+
+test "lg_scroll_edge_glass_and_capsule_adaptive_default" {
+  let edge = lg_scroll_edge_glass()
+  debug_assert(!edge.liquid && edge.progressive, "lg_scroll_edge_glass must be progressive frosted")
+  debug_assert((edge.blur - 8.0).abs() < 1.0e-6 && (edge.saturation - 1.25).abs() < 1.0e-6, "scroll edge blur=8 saturation=1.25")
+  let cap_default = lg_capsule_glass(is_dark())
+  debug_assert(cap_default.liquid && !cap_default.adaptive, "lg_capsule_glass defaults to adaptive=false")
+  let cap_on = lg_capsule_glass(is_dark(), adaptive=true)
+  debug_assert(cap_on.liquid && cap_on.adaptive, "lg_capsule_glass(adaptive=true) enables adaptive")
+}
+
+test "lg_liquid_bottom_tabs_tap_no_press_and_drag_capped_lens" {
+  let chosen = signals::signal(0)
+  let drag = DampedDrag::new(0.0, lo=0.0, hi=2.0, held_scale=tab_lens_held_scale)
+  let t = lg_case(fn(p) {
+    let _ = p.box(fn(b) {
+      b.width(view::Live::Is(Some(408.0)))
+      let _ = liquid_bottom_tabs_node(b, ["Home", "Search", "Me"], fn() { chosen.get() }, fn(i) { chosen.set(i) }, label="Tabs", drag=drag)
+    })
+  })
+  let node = match drag.node.v {
+    Some(n) => n
+    None => { debug_assert(false, "drag node must be attached"); t.dispose(); return }
+  }
+  let me = require_drawn(t, "Me", view::Role::Tab)
+  t.press_at(me.x + me.w / 2.0, me.y + me.h / 2.0)
+  t.run_for(60.0)
+  let tap_down_p = drag.pressed(node)
+  t.release(me.x + me.w / 2.0, me.y + me.h / 2.0)
+  t.run_for(60.0)
+  let tap_after_p = drag.pressed(node)
+  t.run_shown(springs_out)
+  debug_assert(tap_down_p == 0.0 && tap_after_p == 0.0, "tapping bottom tab must not trigger lens press")
+  debug_assert(chosen.get() == 2 && (drag.value(node) - 2.0).abs() < 0.01, "tapping Me must slide smoothly to index 2")
+  // Horizontal drag across touch_slop must raise lens with width capped at tab_w + tab_lens_max_grow_x
+  let start_x = me.x + me.w / 2.0
+  let mid_y = me.y + me.h / 2.0
+  t.press_at(start_x, mid_y)
+  t.move_to(start_x - 20.0, mid_y)
+  t.run_for(120.0)
+  t.move_to(start_x - 100.0, mid_y)
+  t.run_for(200.0)
+  let drag_p = drag.pressed(node)
+  let iw = (408.0 - 2.0 * tab_bar_edge) / 3.0
+  let pw = iw + 2.0 * (tab_bar_edge - tabs_pad)
+  let lh = tabs_h * tab_bar_lens_lift_h
+  let rest_h = tabs_h - 2.0 * tabs_pad
+  let expected_lw = dmax(lh * tab_bar_lens_aspect, pw + (lh - rest_h)) * (1.0 + tab_bar_press_growth)
+  let mut lens_w = 0.0
+  let mut bar_w_grown = 0.0
+  let glasses = t.drawn_glass()
+  let mut i = 0
+  while i < glasses.length() {
+    let g = glasses[i]
+    if g.2 > 300.0 && g.2 > bar_w_grown {
+      bar_w_grown = g.2
+    } else if g.2 < 300.0 && g.2 > lens_w {
+      lens_w = g.2
+    }
+    i += 1
+  }
+  t.release(start_x - 100.0, mid_y)
+  t.run_shown(springs_out)
+  debug_assert(drag_p > 0.5, "horizontal drag on bottom tabs must raise refraction lens (pressed > 0.5)")
+  debug_assert(bar_w_grown > 408.0 * 1.02, "bar capsule must grow by press_growth under lifted lens (got \{bar_w_grown})")
+  debug_assert(lens_w > 40.0 && lens_w <= expected_lw + 24.0, "bottom tab lifted lens width must follow lifted aspect formula (got \{lens_w} vs \{expected_lw})")
+  debug_assert(drag.pressed(node) < 0.001, "bottom tab lens must settle after drag release")
+  t.dispose()
+}
+
+test "lg_liquid_bottom_tabs_cross_tab_tap_lifts_clear_lens_and_dark_pill_is_recessed_well" {
+  // 1) Dark-mode resting selection fill is a recessed dark well (black 30%), never a lighter grey,
+  //    and lifted lens optics match calibrated iOS 27 dispersion (`chroma = 0.16`, `refraction = 13.5`, `zoom = 1.0`).
+  set_dark(Some(true))
+  let dark_fill = tab_bar_selection_fill(true)
+  debug_assert(dark_fill == 0x0000004DL, "dark tab_bar_selection_fill must be recessed black well 0x0000004DL")
+  let dark_sh = tab_bar_lens_shadow(true)
+  debug_assert((dark_sh.0 - 16.0).abs() < 1.0e-6 && (dark_sh.1 - 7.0).abs() < 1.0e-6 && dark_sh.2 == 0x00000038L, "dark lens shadow must be (16, 7, 0x00000038L)")
+  let still_lens = liquid_tab_lens_still_glass(1.0)
+  debug_assert(
+    (still_lens.chroma - tab_lens_dispersion).abs() < 1.0e-6 && (still_lens.refraction - 13.5).abs() < 1.0e-6 && (still_lens.zoom - 1.0).abs() < 1.0e-6 && (still_lens.strength - 1.0).abs() < 1.0e-6,
+    "liquid_tab_lens_still_glass(1.0) must keep lifted dispersion=0.16, refraction=13.5, zoom=1.0, strength=1.0",
+  )
+  debug_assert((tab_bar_lens_glyph_zoom(0.0, 92.0, 1.0) - tab_bar_lens_zoom).abs() < 1.0e-6, "glyph zoom at lens center must equal tab_bar_lens_zoom (1.16)")
+  debug_assert((tab_bar_lens_glyph_zoom(120.0, 92.0, 1.0) - 1.0).abs() < 1.0e-6, "glyph zoom far outside lens must equal 1.0")
+  set_dark(Some(false))
+  let light_fill = tab_bar_selection_fill(false)
+  debug_assert(light_fill == 0x00000014L, "light tab_bar_selection_fill must be 0x00000014L")
+  let light_sh = tab_bar_lens_shadow(false)
+  debug_assert((light_sh.0 - 14.0).abs() < 1.0e-6 && (light_sh.1 - 6.0).abs() < 1.0e-6 && light_sh.2 == 0x00000012L, "light lens shadow must be (14, 6, 0x00000012L)")
+
+  // 2) Cross-tab tap raises clear refractive glass lens mid-flight and returns to 0 hidden glass at rest
+  let chosen = signals::signal(0)
+  let t = lg_case(
+    fn(p) {
+      let _ = p.box(fn(b) {
+        b.width(view::Live::Is(Some(358.0)))
+        let _ = liquid_bottom_tabs_node(
+          b,
+          ["Home", "Search", "Controls", "Settings"],
+          fn() { chosen.get() },
+          fn(i) { chosen.set(i) },
+          label="Tabs",
+        )
+      })
+    },
+    dark=true,
+  )
+  debug_assert(t.drawn_glass().length() == 1, "at rest only bar glass is drawn (0 hidden lens glass)")
+  let ctrl = require_drawn(t, "Controls", view::Role::Tab)
+  t.press_at(ctrl.x + ctrl.w / 2.0, ctrl.y + ctrl.h / 2.0)
+  t.run_for(30.0)
+  t.release(ctrl.x + ctrl.w / 2.0, ctrl.y + ctrl.h / 2.0)
+  t.run_for(90.0)
+  let mid_glasses = t.drawn_glass().length()
+  t.run_shown(springs_out)
+  let rest_glasses = t.drawn_glass().length()
+  debug_assert(chosen.get() == 2, "tapping Controls selects index 2")
+  debug_assert(mid_glasses >= 2, "cross-tab tap must raise clear liquid glass lens mid-flight (got \{mid_glasses})")
+  debug_assert(rest_glasses == 1, "after tap settles, lens glass returns to None (0 hidden glass, got \{rest_glasses})")
+
+  // 3) Re-tapping the already-selected tab does NOT raise the lens
+  t.press_at(ctrl.x + ctrl.w / 2.0, ctrl.y + ctrl.h / 2.0)
+  t.run_for(30.0)
+  t.release(ctrl.x + ctrl.w / 2.0, ctrl.y + ctrl.h / 2.0)
+  t.run_for(90.0)
+  let same_tab_glasses = t.drawn_glass().length()
+  debug_assert(same_tab_glasses == 1, "tapping already-selected tab must not flash lens (got \{same_tab_glasses})")
+  t.dispose()
+
+  // 4) Collapsible tabs also lift clear lens on cross-tab tap and return to rest cleanly
+  let chosen2 = signals::signal(0)
+  let minimized = signals::signal(false)
+  let t2 = lg_case(fn(p) {
+    let _ = liquid_collapsible_tabs_node(
+      p,
+      ["Home", "Search", "Settings"],
+      fn() { chosen2.get() },
+      fn(i) { chosen2.set(i) },
+      fn() { minimized.get() },
+      fn() { minimized.set(false) },
+      fn() { () },
+      expanded_width=292.0,
+      label="Collapsible",
+    )
+  })
+  let base_g2 = t2.drawn_glass().length()
+  let set_tab = require_drawn(t2, "Settings", view::Role::Tab)
+  t2.press_at(set_tab.x + set_tab.w / 2.0, set_tab.y + set_tab.h / 2.0)
+  t2.run_for(30.0)
+  t2.release(set_tab.x + set_tab.w / 2.0, set_tab.y + set_tab.h / 2.0)
+  t2.run_for(90.0)
+  let mid_g2 = t2.drawn_glass().length()
+  t2.run_shown(springs_out)
+  let rest_g2 = t2.drawn_glass().length()
+  debug_assert(chosen2.get() == 2, "tapping collapsible Settings selects index 2")
+  debug_assert(mid_g2 > base_g2, "collapsible cross-tab tap must lift clear glass lens mid-flight")
+  debug_assert(rest_g2 == base_g2, "collapsible lens must settle back to base glass count")
+  t2.dispose()
+
+  // 5) Interrupting mid-landing via re-tap or drag takeover must keep resting-pill alpha C0-continuous (no jump up)
+  let pill_alpha_of = fn(tt : ui::Tester) -> (Bool, Double) {
+    let want_fill = tab_bar_selection_fill(is_dark())
+    for d in tt.drawn() {
+      if d.ground == want_fill && d.w > 40.0 {
+        return (true, d.alpha)
+      }
+    }
+    (false, 0.0)
+  }
+  // 5a) Re-tap mid-landing (A -> C, wait 340ms into pill fade-in, press A 30ms, release A)
+  let chosen3 = signals::signal(0)
+  let t3 = lg_case(
+    fn(p) {
+      let _ = p.box(fn(b) {
+        b.width(view::Live::Is(Some(358.0)))
+        let _ = liquid_bottom_tabs_node(b, ["A", "B", "C"], fn() { chosen3.get() }, fn(i) { chosen3.set(i) }, label="Tabs")
+      })
+    },
+    dark=true,
+  )
+  let ta = require_drawn(t3, "A", view::Role::Tab)
+  let tc = require_drawn(t3, "C", view::Role::Tab)
+  t3.press_at(tc.x + tc.w / 2.0, tc.y + tc.h / 2.0)
+  t3.run_for(30.0)
+  t3.release(tc.x + tc.w / 2.0, tc.y + tc.h / 2.0)
+  t3.run_for(340.0)
+  t3.press_at(ta.x + ta.w / 2.0, ta.y + ta.h / 2.0)
+  t3.run_for(30.0)
+  let (found_b_retap, alpha_before_retap) = pill_alpha_of(t3)
+  t3.release(ta.x + ta.w / 2.0, ta.y + ta.h / 2.0)
+  t3.frame()
+  let (found_a_retap, alpha_after_retap) = pill_alpha_of(t3)
+  debug_assert(
+    found_b_retap && alpha_before_retap > 0.1 && alpha_before_retap < 0.9,
+    "re-tap probe must sample real mid-landing pill alpha in (0.1, 0.9), got found=\{found_b_retap} alpha=\{alpha_before_retap}",
+  )
+  debug_assert(
+    found_a_retap && alpha_after_retap <= alpha_before_retap + 0.02 && (alpha_after_retap - alpha_before_retap).abs() < 0.05,
+    "mid-landing re-tap must keep pill alpha C0-continuous without jumping up (\{alpha_before_retap} -> \{alpha_after_retap})",
+  )
+  t3.run_shown(springs_out)
+  debug_assert(t3.drawn_glass().length() == 1, "re-tap settles cleanly to 1 bar glass")
+  t3.dispose()
+
+  // 5b) Drag takeover mid-landing (A -> C, wait 340ms into pill fade-in, press A 30ms, drag 30pt)
+  let chosen4 = signals::signal(0)
+  let t4 = lg_case(
+    fn(p) {
+      let _ = p.box(fn(b) {
+        b.width(view::Live::Is(Some(358.0)))
+        let _ = liquid_bottom_tabs_node(b, ["A", "B", "C"], fn() { chosen4.get() }, fn(i) { chosen4.set(i) }, label="Tabs")
+      })
+    },
+    dark=true,
+  )
+  let ta4 = require_drawn(t4, "A", view::Role::Tab)
+  let tc4 = require_drawn(t4, "C", view::Role::Tab)
+  t4.press_at(tc4.x + tc4.w / 2.0, tc4.y + tc4.h / 2.0)
+  t4.run_for(30.0)
+  t4.release(tc4.x + tc4.w / 2.0, tc4.y + tc4.h / 2.0)
+  t4.run_for(340.0)
+  let ax4 = ta4.x + ta4.w / 2.0
+  let ay4 = ta4.y + ta4.h / 2.0
+  t4.press_at(ax4, ay4)
+  t4.run_for(30.0)
+  let (found_b_drag, alpha_before_drag) = pill_alpha_of(t4)
+  t4.move_to(ax4 + 30.0, ay4)
+  t4.frame()
+  let (found_a_drag, alpha_after_drag) = pill_alpha_of(t4)
+  debug_assert(
+    found_b_drag && alpha_before_drag > 0.1 && alpha_before_drag < 0.9,
+    "drag takeover probe must sample real mid-landing pill alpha in (0.1, 0.9), got found=\{found_b_drag} alpha=\{alpha_before_drag}",
+  )
+  debug_assert(
+    found_a_drag && alpha_after_drag <= alpha_before_drag + 0.02 && (alpha_after_drag - alpha_before_drag).abs() < 0.05,
+    "mid-landing drag takeover must keep pill alpha C0-continuous without jumping up (\{alpha_before_drag} -> \{alpha_after_drag})",
+  )
+  t4.release(ax4 + 30.0, ay4)
+  t4.run_shown(springs_out)
+  debug_assert(t4.drawn_glass().length() == 1, "drag takeover settles cleanly to 1 bar glass")
+  t4.dispose()
+  set_dark(None)
+}
+
+test "lg_liquid_segmented_light_pill_tap_and_drag" {
+  set_dark(Some(false))
+  let idle_light = ctrl_seg_thumb_idle(false)
+  let r = ((idle_light >> 24) & 0xFFL).to_double() / 255.0
+  let g = ((idle_light >> 16) & 0xFFL).to_double() / 255.0
+  let b = ((idle_light >> 8) & 0xFFL).to_double() / 255.0
+  let luma = 0.2126 * r + 0.7152 * g + 0.0722 * b
+  debug_assert(luma > 0.9, "light mode ctrl_seg_thumb_idle luminance must be > 0.9")
+  let chosen = signals::signal(0)
+  let drag = DampedDrag::new(0.0, lo=0.0, hi=2.0, held_scale=ctrl_seg_held_scale)
+  let t = lg_case(
+    fn(p) {
+      let _ = liquid_segmented_node(
+        p,
+        fn() { ["Glass", "Clear", "Tinted"] },
+        fn() { chosen.get() },
+        fn(i) { chosen.set(i) },
+        width=300.0,
+        drag=drag,
+      )
+    },
+    dark=false,
+  )
+  let node = match drag.node.v {
+    Some(n) => n
+    None => { debug_assert(false, "seg drag node must be attached"); t.dispose(); return }
+  }
+  let clear_tab = require_drawn(t, "Clear", view::Role::Tab)
+  t.press_at(clear_tab.x + clear_tab.w / 2.0, clear_tab.y + clear_tab.h / 2.0)
+  t.run_for(60.0)
+  let tap_down_p = drag.pressed(node)
+  t.release(clear_tab.x + clear_tab.w / 2.0, clear_tab.y + clear_tab.h / 2.0)
+  t.run_shown(springs_out)
+  debug_assert(tap_down_p > 0.0, "pressing segmented item must immediately lift pressed lens (0ms hold delay)")
+  debug_assert(drag.pressed(node) < 0.001, "releasing segmented tap must settle pressed lens")
+  debug_assert(chosen.get() == 1 && (drag.value(node) - 1.0).abs() < 0.01, "tapping Clear must slide to index 1")
+  // Drag across to Tinted
+  let sx = clear_tab.x + clear_tab.w / 2.0
+  let sy = clear_tab.y + clear_tab.h / 2.0
+  t.press_at(sx, sy)
+  t.move_to(sx + 20.0, sy)
+  t.run_for(120.0)
+  t.move_to(sx + 90.0, sy)
+  t.run_for(200.0)
+  let drag_p = drag.pressed(node)
+  t.release(sx + 90.0, sy)
+  t.run_shown(springs_out)
+  debug_assert(drag_p > 0.5, "dragging segmented control must trigger pressed lens (> 0.5)")
+  debug_assert(chosen.get() == 2 && drag.pressed(node) < 0.001, "releasing segmented drag must select Tinted and settle")
+  t.dispose()
+}
+
+test "lg_liquid_slider_default_track_height" {
+  debug_assert((slider_track_h - 6.0).abs() < 1.0e-6, "slider_track_h must be 6.0")
+  debug_assert((slider_thumb_w - 38.0).abs() < 1.0e-6, "slider_thumb_w must be 38.0")
+  debug_assert((slider_thumb_h - 24.0).abs() < 1.0e-6, "slider_thumb_h must be 24.0")
+  debug_assert((thumb_held_scale - 1.60).abs() < 1.0e-6, "thumb_held_scale must be 1.60")
+  debug_assert((slider_thumb_held_scale - 38.0 / 24.0).abs() < 1.0e-6, "slider_thumb_held_scale must be 38/24")
+}
+
+test "progressive_blur_dark_recipe_and_span" {
+  debug_assert(light.blur_tint == 0xFFFFFFFFL, "light.blur_tint must remain pure white")
+  debug_assert(dark.blur_tint == 0x11131AFFL, "dark.blur_tint must match dark glass surface")
+  let dr = ((dark.blur_tint >> 24) & 0xFFL).to_double() / 255.0
+  let dg = ((dark.blur_tint >> 16) & 0xFFL).to_double() / 255.0
+  let db = ((dark.blur_tint >> 8) & 0xFFL).to_double() / 255.0
+  let dark_luma = 0.2126 * dr + 0.7152 * dg + 0.0722 * db
+  debug_assert(dark_luma < 0.2, "dark.blur_tint luminance must be below 0.2 to avoid grey wall")
+  debug_assert(blur_band_blur >= 6.0, "blur_band_blur must be >= 6.0 for smooth progressive span")
+  debug_assert((blur_band_blur - 8.0).abs() < 1.0e-6, "blur_band_blur must be 8.0")
+  debug_assert((blur_band_tint - 0.56).abs() < 1.0e-6, "blur_band_tint must be 0.56")
+}
+
+test "lg_liquid_bottom_tabs_hold_and_drag_from_other_tab" {
+  let chosen = signals::signal(0)
+  let drag = DampedDrag::new(0.0, lo=0.0, hi=2.0, held_scale=tab_lens_held_scale)
+  let t = lg_case(fn(p) {
+    let _ = p.box(fn(b) {
+      b.width(view::Live::Is(Some(408.0)))
+      let _ = liquid_bottom_tabs_node(b, ["Home", "Search", "Me"], fn() { chosen.get() }, fn(i) { chosen.set(i) }, label="Tabs", drag=drag)
+    })
+  })
+  let node = match drag.node.v {
+    Some(n) => n
+    None => { debug_assert(false, "drag node must be attached"); t.dispose(); return }
+  }
+  let home = require_drawn(t, "Home", view::Role::Tab)
+  let search = require_drawn(t, "Search", view::Role::Tab)
+  let me = require_drawn(t, "Me", view::Role::Tab)
+  let home_x = home.x + home.w / 2.0
+  let search_x = search.x + search.w / 2.0
+  let me_x = me.x + me.w / 2.0
+  let mid_y = me.y + me.h / 2.0
+  // 1. Short tap (< 120ms) on non-current tab: pressed == 0.0, slides smoothly to target
+  t.press_at(me_x, mid_y)
+  t.run_for(60.0)
+  let tap_down_p = drag.pressed(node)
+  t.release(me_x, mid_y)
+  t.run_for(60.0)
+  let tap_after_p = drag.pressed(node)
+  t.run_shown(springs_out)
+  debug_assert(tap_down_p == 0.0 && tap_after_p == 0.0, "short tap on non-current tab must keep pressed == 0")
+  debug_assert(chosen.get() == 2 && (drag.value(node) - 2.0).abs() < 0.01, "short tap on Me must slide to 2")
+  // Return to tab 0
+  t.tap(home_x, mid_y)
+  t.run_shown(springs_out)
+  debug_assert(chosen.get() == 0, "tap Home must reset to 0")
+  // 2. Hold on non-current tab Me (index 2) for 300ms (past 200ms hold threshold + spring rise), then release without moving -> tap selects Me
+  t.press_at(me_x, mid_y)
+  t.run_for(300.0)
+  let hold_tap_p = drag.pressed(node)
+  let hold_tap_v = drag.value(node)
+  t.release(me_x, mid_y)
+  t.run_shown(springs_out)
+  debug_assert(hold_tap_p > 0.5, "holding non-current tab past 200ms must lift lens (pressed > 0.5)")
+  debug_assert(hold_tap_v > 1.5, "holding non-current tab Me must move lens near index 2 (value > 1.5)")
+  debug_assert(chosen.get() == 2 && drag.pressed(node) < 0.001, "releasing after stationary hold must select held tab and settle")
+  // Return to tab 0
+  t.tap(home_x, mid_y)
+  t.run_shown(springs_out)
+  debug_assert(chosen.get() == 0, "tap Home must reset to 0 before hold-then-drag")
+  // 3. Hold on non-current tab Me (index 2) for 300ms, then drag to Search (index 1)
+  t.press_at(me_x, mid_y)
+  t.run_for(300.0)
+  let hold_p = drag.pressed(node)
+  let hold_v = drag.value(node)
+  t.move_to(search_x, mid_y)
+  t.run_for(160.0)
+  t.release(search_x, mid_y)
+  t.run_shown(springs_out)
+  debug_assert(hold_p > 0.5, "holding non-current tab for 300ms must lift lens (pressed > 0.5)")
+  debug_assert(hold_v > 1.5, "holding non-current tab Me must move lens near index 2 (value > 1.5)")
+  debug_assert(chosen.get() == 1 && drag.pressed(node) < 0.001, "hold-then-drag to Search must select 1 and settle pressed")
+  // Return to tab 0
+  t.tap(home_x, mid_y)
+  t.run_shown(springs_out)
+  debug_assert(chosen.get() == 0, "tap Home must reset to 0 before immediate drag")
+  // 4. Immediate drag from non-current tab Me (index 2) toward Search (index 1)
+  t.press_at(me_x, mid_y)
+  t.move_to(me_x - 20.0, mid_y)
+  t.run_for(100.0)
+  let imm_p = drag.pressed(node)
+  let imm_v = drag.value(node)
+  t.move_to(search_x, mid_y)
+  t.run_for(160.0)
+  t.release(search_x, mid_y)
+  t.run_shown(springs_out)
+  debug_assert(imm_p > 0.5, "immediate drag from non-current tab must lift lens (pressed > 0.5)")
+  debug_assert(imm_v > 1.3, "immediate drag from Me must track from Me (~2) rather than Home (0)")
+  debug_assert(chosen.get() == 1 && drag.pressed(node) < 0.001, "immediate drag from Me to Search must select 1 and settle")
+  // 5. Fast fling from Home (index 0) rightward past Search -> projected fling lands on Me (index 2)
+  t.tap(home_x, mid_y)
+  t.run_shown(springs_out)
+  t.press_at(home_x, mid_y)
+  t.frame(ms=16.0)
+  t.move_to(home_x + 40.0, mid_y)
+  t.frame(ms=16.0)
+  t.move_to(search_x, mid_y)
+  t.release(search_x, mid_y)
+  t.run_shown(springs_out)
+  debug_assert(chosen.get() == 2 && drag.pressed(node) < 0.001, "fast rightward fling released at Search must project onto Me (2)")
+  t.dispose()
+}
+
+test "lg_liquid_segmented_hold_and_drag_from_other_item" {
+  let chosen = signals::signal(0)
+  let drag = DampedDrag::new(0.0, lo=0.0, hi=2.0, held_scale=ctrl_seg_held_scale)
+  let t = lg_case(
+    fn(p) {
+      let _ = liquid_segmented_node(
+        p,
+        fn() { ["Glass", "Clear", "Tinted"] },
+        fn() { chosen.get() },
+        fn(i) { chosen.set(i) },
+        width=300.0,
+        drag=drag,
+      )
+    },
+    dark=false,
+  )
+  let node = match drag.node.v {
+    Some(n) => n
+    None => { debug_assert(false, "seg drag node must be attached"); t.dispose(); return }
+  }
+  let glass = require_drawn(t, "Glass", view::Role::Tab)
+  let clear_tab = require_drawn(t, "Clear", view::Role::Tab)
+  let tinted = require_drawn(t, "Tinted", view::Role::Tab)
+  let glass_x = glass.x + glass.w / 2.0
+  let clear_x = clear_tab.x + clear_tab.w / 2.0
+  let tinted_x = tinted.x + tinted.w / 2.0
+  let mid_y = tinted.y + tinted.h / 2.0
+  // 1. Short tap on non-current item Tinted: immediately lifts lens on press and settles on release
+  t.press_at(tinted_x, mid_y)
+  t.run_for(60.0)
+  let tap_down_p = drag.pressed(node)
+  t.release(tinted_x, mid_y)
+  t.run_shown(springs_out)
+  debug_assert(tap_down_p > 0.0, "pressing non-current segment must immediately lift pressed lens (0ms hold delay)")
+  debug_assert(drag.pressed(node) < 0.001, "releasing tap on non-current segment must settle pressed lens")
+  debug_assert(chosen.get() == 2 && (drag.value(node) - 2.0).abs() < 0.01, "short tap on Tinted must slide to 2")
+  // Return to item 0
+  t.tap(glass_x, mid_y)
+  t.run_shown(springs_out)
+  debug_assert(chosen.get() == 0, "tap Glass must reset to 0")
+  // 2. Hold on non-current item Tinted (index 2) for 300ms, then drag to Clear (index 1)
+  t.press_at(tinted_x, mid_y)
+  t.run_for(300.0)
+  let hold_p = drag.pressed(node)
+  let hold_v = drag.value(node)
+  t.move_to(clear_x, mid_y)
+  t.run_for(160.0)
+  t.release(clear_x, mid_y)
+  t.run_shown(springs_out)
+  debug_assert(hold_p > 0.5, "holding non-current segment for 300ms must lift lens (pressed > 0.5)")
+  debug_assert(hold_v > 1.5, "holding non-current segment Tinted must move lens near index 2 (value > 1.5)")
+  debug_assert(chosen.get() == 1 && drag.pressed(node) < 0.001, "hold-then-drag to Clear must select 1 and settle pressed")
+  // Return to item 0
+  t.tap(glass_x, mid_y)
+  t.run_shown(springs_out)
+  debug_assert(chosen.get() == 0, "tap Glass must reset to 0 before immediate drag")
+  // 3. Immediate drag from non-current item Tinted (index 2) toward Clear (index 1)
+  t.press_at(tinted_x, mid_y)
+  t.move_to(tinted_x - 20.0, mid_y)
+  t.run_for(100.0)
+  let imm_p = drag.pressed(node)
+  let imm_v = drag.value(node)
+  t.move_to(clear_x, mid_y)
+  t.run_for(160.0)
+  t.release(clear_x, mid_y)
+  t.run_shown(springs_out)
+  debug_assert(imm_p > 0.5, "immediate drag from non-current segment must lift lens (pressed > 0.5)")
+  debug_assert(imm_v > 1.3, "immediate drag from Tinted must track from Tinted (~2) rather than Glass (0)")
+  debug_assert(chosen.get() == 1 && drag.pressed(node) < 0.001, "immediate drag from Tinted to Clear must select 1 and settle")
+  t.dispose()
+}
+
+test "lg_bar_pill_group_responds_to_global_glass_frost_and_extra_blur_while_magnifying_lenses_stay_clear" {
+  ui::set_glass_solid(None)
+  ui::set_glass_frost(0.0)
+  let local_blur = signals::signal(0.0)
+  let t = lg_case(fn(p) {
+    BarPillGroup(p, label=.Is("Actions"), extra_blur=fn() { local_blur.get() }, children=fn(g) {
+      let _ = liquid_button_node(g, fn() { "A" }, fn() { () }, flat=true, ghost=true, height=30.0)
+    })
+    // Pure optical magnifying lens (tint alpha == 0, zoom > 1.0001): MUST stay exempt (negative zoom slot) even when glass_frost > 0!
+    let _ = p.box(fn(l_mag) {
+      let _ = l_mag.width(view::Live::Is(Some(60.0))).height(view::Live::Is(Some(40.0))).glass(
+        view::Live::By(fn() { Some(lg_clear_lens_glass(1.0, zoom_add=0.4)) }),
+      )
+    })
+  })
+  let inspect_blurs = fn(sc : ui::Scene) -> (Double, Double) {
+    let mut pill_b = -1.0
+    let mut mag_b = 0.0
+    for i in 0..<sc.ninst {
+      let b = i * ui::inst_size
+      if (sc.inst[b + 5] - 6.0).abs() < 0.01 {
+        let bl = sc.inst[b + 7].to_double()
+        if bl < 0.0 {
+          mag_b = bl
+        } else if bl > 0.0 {
+          pill_b = bl
+        }
+      }
+    }
+    (pill_b, mag_b)
+  }
+  let (b0, m0) = inspect_blurs(t.scene())
+  debug_assert(b0 > 1.0 && b0 < 4.0 && (m0 + 0.4).abs() < 0.02, "baseline BarPillGroup blur=\{b0} mag=\{m0}")
+  // Global ui::set_glass_frost(0.5) applies effective_glass curve: blur -> b0 + (14.0 - b0) * 0.25, leaving magnifying lens untouched.
+  ui::set_glass_frost(0.5)
+  t.frame()
+  let (b1, m1) = inspect_blurs(t.scene())
+  let exp1 = b0 + (14.0 - b0) * 0.25
+  debug_assert((b1 - exp1).abs() < 0.02, "global glass_frost(0.5) curve on BarPillGroup: expected \{exp1}, got \{b1}")
+  debug_assert((m1 + 0.4).abs() < 0.02, "magnifying lens must stay exempt under glass_frost(0.5), got \{m1}")
+  // Per-component extra_blur composes before effective_glass and clamps +Inf / ignores negatives.
+  local_blur.set(3.0)
+  t.frame()
+  let (b2, _) = inspect_blurs(t.scene())
+  let exp2 = (b0 + 3.0) + (14.0 - (b0 + 3.0)) * 0.25
+  debug_assert((b2 - exp2).abs() < 0.02, "extra_blur +3.0 composes with effective_glass: expected \{exp2}, got \{b2}")
+  local_blur.set(1.0 / 0.0)
+  t.frame()
+  let (b_inf, _) = inspect_blurs(t.scene())
+  debug_assert((b_inf - (b0 + 128.0)).abs() < 0.05, "+Inf extra_blur clamps to 128.0 (>=14, untouched by frost blur pull): got \{b_inf}")
+  local_blur.set(-5.0)
+  t.frame()
+  let (b_neg, _) = inspect_blurs(t.scene())
+  debug_assert((b_neg - exp1).abs() < 0.02, "negative extra_blur ignored: expected \{exp1}, got \{b_neg}")
+  ui::set_glass_frost(0.0)
+  t.dispose()
+}
+
+fn require_true(ok : Bool, msg : String) -> Unit {
+  if !ok {
+    panic(msg)
+  }
+}
+
+test "lg_liquid_bottom_tabs_reselect_tap_hold_drag_and_keys" {
+  let chosen = signals::signal(2)
+  let selects : Array[Int] = []
+  let reselects : Array[Int] = []
+  let t = lg_case(fn(p) {
+    let _ = p.box(fn(b) {
+      b.width(view::Live::Is(Some(408.0)))
+      let _ = liquid_bottom_tabs_node(
+        b,
+        ["Home", "Inbox", "People", "More"],
+        fn() { chosen.get() },
+        fn(i) { selects.push(i); chosen.set(i) },
+        reselect=fn(i) { reselects.push(i) },
+        label="Main Tabs",
+      )
+    })
+  })
+  let people = require_drawn(t, "People", view::Role::Tab)
+  let more = require_drawn(t, "More", view::Role::Tab)
+  let people_x = people.x + people.w / 2.0
+  let more_x = more.x + more.w / 2.0
+  let mid_y = people.y + people.h / 2.0
+
+  // 1. Tap already-selected tab 2 ("People") -> fires reselect(2), not select.
+  t.tap(people_x, mid_y)
+  t.run_shown(springs_out)
+  require_true(selects.length() == 0 && reselects.length() == 1 && reselects[0] == 2, "tap active People must fire reselect(2)")
+
+  // 2. Tap non-selected tab 3 ("More") -> fires select(3), not reselect.
+  t.tap(more_x, mid_y)
+  t.run_shown(springs_out)
+  require_true(chosen.get() == 3 && selects.length() == 1 && selects[0] == 3 && reselects.length() == 1, "tap inactive More must fire select(3)")
+
+  // 3. Hold (>200ms) on active tab 3 ("More") and release -> droplet lens lifts and release fires reselect(3).
+  t.press_at(more_x, mid_y)
+  t.run_for(300.0)
+  t.release(more_x, mid_y)
+  t.run_shown(springs_out)
+  require_true(selects.length() == 1 && reselects.length() == 2 && reselects[1] == 3, "hold-release on active More must fire reselect(3)")
+
+  // 4. Drag away from active tab 3 toward People then back to tab 3 and release -> fires reselect(3).
+  t.press_at(more_x, mid_y)
+  t.move_to(more_x - 20.0, mid_y)
+  t.run_for(80.0)
+  t.move_to(people_x, mid_y)
+  t.run_for(120.0)
+  t.move_to(more_x, mid_y)
+  t.run_for(120.0)
+  t.release(more_x, mid_y)
+  t.run_shown(springs_out)
+  require_true(selects.length() == 1 && reselects.length() == 3 && reselects[2] == 3, "drag-back release on active More must fire reselect(3)")
+
+  // 5. Keyboard Tab + Enter on active tab 3 -> fires reselect(3), not select.
+  t.key(ui::key_tab)
+  t.key(ui::key_code_enter)
+  t.run_shown(springs_out)
+  require_true(selects.length() == 1 && reselects.length() == 4 && reselects[3] == 3, "Enter on focused active More must fire reselect(3)")
+  t.dispose()
+
+  // 6. Collapsible bottom tabs reselect parity.
+  let c_chosen = signals::signal(1)
+  let c_reselects : Array[Int] = []
+  let tc = lg_case(fn(p) {
+    let _ = liquid_collapsible_tabs_node(
+      p,
+      ["Home", "More"],
+      fn() { c_chosen.get() },
+      fn(i) { c_chosen.set(i) },
+      fn() { false },
+      fn() { () },
+      fn() { () },
+      reselect=fn(i) { c_reselects.push(i) },
+    )
+  })
+  let c_more = require_drawn(tc, "More", view::Role::Tab)
+  tc.tap(c_more.x + c_more.w / 2.0, c_more.y + c_more.h / 2.0)
+  tc.run_shown(springs_out)
+  require_true(c_reselects.length() == 1 && c_reselects[0] == 1, "collapsible tabs reselect(1) must fire on active tab tap")
+  tc.dispose()
+}
+
+test "lg_liquid_bottom_tabs_linear_drag_target_rubber_band_and_continuous_flex_wall" {
+  // 1) Unit check on shared drag target: continuous 1:1 pointer tracking across slot boundary (no 85pt snap)
+  //    and hyperbolic 12pt rubber-band outside [lo, hi].
+  let lo = tab_bar_centre(358.0, 3, 0)
+  let hi = tab_bar_centre(358.0, 3, 2)
+  let t122 = tab_bar_drag_target(358.0, 3, 122.0)
+  let t123 = tab_bar_drag_target(358.0, 3, 123.0)
+  require_true((t122 - 122.0).abs() < 1.0e-6 && (t123 - 123.0).abs() < 1.0e-6, "drag target between first/last centers must follow pointer 1:1")
+  let over_hi = tab_bar_drag_target(358.0, 3, hi + 45.0) - hi
+  let over_lo = lo - tab_bar_drag_target(358.0, 3, lo - 45.0)
+  let exp_rub = 12.0 * 45.0 / (45.0 + 12.0 / 0.35)
+  require_true((over_hi - exp_rub).abs() < 1.0e-6 && (over_lo - exp_rub).abs() < 1.0e-6, "over-edge drag target must match 12pt hyperbolic rubber-band")
+
+  // Helper to locate lifted droplet lens drawn geometry (ground_drawn-adjusted) in Tester::drawn_glass()
+  let find_lens = fn(tt : ui::Tester) -> (Bool, Double, Double, Double, Double) {
+    let mut best = (false, 0.0, 0.0, 0.0, 0.0)
+    for g in tt.drawn_glass() {
+      if g.2 > 48.0 && g.2 < 300.0 && g.2 > best.3 {
+        best = (true, g.0, g.1, g.2, g.3)
+      }
+    }
+    best
+  }
+
+  // 2) Bottom tabs: slow drag across 122 -> 123pt midpoint holds lens at midpoint (no cross-slot snap),
+  //    accelerating drag stretches horizontally (flex_drag), and holding 45pt past last slot center sustains
+  //    wall squash (bulging height > neutral lifted height) until returning inside the bar.
+  let chosen = signals::signal(0)
+  let t = lg_case(
+    fn(p) {
+      let _ = p.box(fn(b) {
+        b.width(view::Live::Is(Some(358.0)))
+        let _ = liquid_bottom_tabs_node(b, ["A", "B", "C"], fn() { chosen.get() }, fn(i) { chosen.set(i) }, label="Tabs")
+      })
+    },
+    dark=true,
+  )
+  let ta = require_drawn(t, "A", view::Role::Tab)
+  let bar_x0 = ta.x - tab_bar_edge
+  let mid_y = ta.y + ta.h / 2.0
+  let p0 = bar_x0 + lo
+  t.press_at(p0, mid_y)
+  t.run_for(260.0)
+  t.run_shown(springs_out)
+  let (f_neut, _, _, neut_w, neut_h) = find_lens(t)
+  require_true(f_neut, "held bottom tab must lift droplet lens")
+  // Slow drag to midpoint 122pt then 123pt and hold still
+  t.move_to(bar_x0 + 122.0, mid_y)
+  t.run_for(300.0)
+  let (f122, x122, _, w122, _) = find_lens(t)
+  let cx122 = x122 + w122 / 2.0 - bar_x0
+  t.move_to(bar_x0 + 123.0, mid_y)
+  t.run_for(300.0)
+  let (f123, x123, _, w123, _) = find_lens(t)
+  let cx123 = x123 + w123 / 2.0 - bar_x0
+  require_true(f122 && f123, "lens must remain lifted across slot midpoint")
+  require_true((cx122 - 122.0).abs() < 4.0 && (cx123 - 123.0).abs() < 4.0, "slow drag across 122->123pt must stay near pointer without snapping (got \{cx122} -> \{cx123})")
+  // Rapid acceleration across bar drives continuous flex_drag stretch (w > neutral lifted width)
+  let mut max_accel_w = 0.0
+  let mut step = 1
+  while step <= 6 {
+    t.move_to(bar_x0 + 123.0 + step.to_double() * 24.0, mid_y)
+    t.run_for(16.0)
+    let (fa, _, _, wa, _) = find_lens(t)
+    if fa && wa > max_accel_w {
+      max_accel_w = wa
+    }
+    step += 1
+  }
+  require_true(max_accel_w > neut_w + 1.5, "accelerating drag must trigger continuous flex_drag horizontal stretch (\{max_accel_w} vs neutral \{neut_w})")
+  // Push 45pt past last slot center and hold still: sustained flex_wall (~ -0.09) bulges height above neutral
+  t.move_to(bar_x0 + hi + 45.0, mid_y)
+  t.run_for(450.0)
+  let (fw, _, _, wall_w, wall_h) = find_lens(t)
+  require_true(fw && wall_h > neut_h + 2.5 && wall_w < neut_w - 2.0, "holding 45pt past edge must sustain wall squash (w=\{wall_w} < \{neut_w}, h=\{wall_h} > \{neut_h})")
+  // Return inside bar and hold still: flex_wall releases cleanly back to neutral lifted size
+  t.move_to(bar_x0 + hi - 20.0, mid_y)
+  t.run_shown(springs_out)
+  let (fb, _, _, back_w, back_h) = find_lens(t)
+  require_true(fb && (back_h - neut_h).abs() < 1.5 && (back_w - neut_w).abs() < 2.0, "returning inside bar must release wall squash (h=\{back_h} vs \{neut_h})")
+  t.release(bar_x0 + hi - 20.0, mid_y)
+  t.run_shown(springs_out)
+  t.dispose()
+
+  // 3) Collapsible tabs parity: midpoint slow drag stays near pointer & over-edge sustains wall squash
+  let c_chosen = signals::signal(0)
+  let c_min = signals::signal(false)
+  let tc2 = lg_case(
+    fn(p) {
+      let _ = liquid_collapsible_tabs_node(
+        p,
+        ["A", "B", "C"],
+        fn() { c_chosen.get() },
+        fn(i) { c_chosen.set(i) },
+        fn() { c_min.get() },
+        fn() { c_min.set(false) },
+        fn() { () },
+        expanded_width=358.0,
+        label="Collapsible",
+      )
+    },
+    dark=true,
+  )
+  let ca = require_drawn(tc2, "A", view::Role::Tab)
+  let cbar_x0 = ca.x - tab_bar_edge
+  let cmid_y = ca.y + ca.h / 2.0
+  tc2.press_at(cbar_x0 + lo, cmid_y)
+  tc2.run_for(260.0)
+  tc2.run_shown(springs_out)
+  let (cf0, _, _, _, cneut_h) = find_lens(tc2)
+  require_true(cf0, "collapsible hold must lift lens")
+  tc2.move_to(cbar_x0 + 123.0, cmid_y)
+  tc2.run_for(300.0)
+  let (cf1, cx1, _, cw1, _) = find_lens(tc2)
+  let ccx = cx1 + cw1 / 2.0 - cbar_x0
+  require_true(cf1 && (ccx - 123.0).abs() < 4.0, "collapsible slow drag to 123pt must stay near pointer (got \{ccx})")
+  tc2.move_to(cbar_x0 + hi + 45.0, cmid_y)
+  tc2.run_for(450.0)
+  let (cfw, _, _, _, cwall_h) = find_lens(tc2)
+  require_true(cfw && cwall_h > cneut_h + 2.0, "collapsible over-edge hold must sustain wall squash (\{cwall_h} vs \{cneut_h})")
+  tc2.release(cbar_x0 + hi + 45.0, cmid_y)
+  tc2.run_shown(springs_out)
+  tc2.dispose()
+  set_dark(None)
+}
+
+test "lg_liquid_bottom_tabs_external_drag_press_survives_after_pointer_hold_and_tap" {
+  let tab_i = signals::signal(0)
+  let dd = DampedDrag::new(0.0, lo=0.0, hi=2.0, held_scale=1.16)
+  let t = lg_case(
+    fn(p) {
+      let _ = liquid_bottom_tabs_node(p, ["A", "B", "C"], fn() { tab_i.get() }, fn(i) { tab_i.set(i) }, label="Tabs", drag=dd)
+    },
+    w=358.0,
+  )
+  let a = require_drawn(t, "A", view::Role::Tab)
+  let b = require_drawn(t, "B", view::Role::Tab)
+  let x = a.x + a.w / 2.0
+  let y = a.y + a.h / 2.0
+  t.press_at(x, y)
+  t.run_for(350.0)
+  t.release(x, y)
+  t.run_shown(springs_out)
+  dd.press()
+  t.run_shown(springs_out)
+  let strength = fn() -> Double {
+    for d in t.drawn() {
+      match d.glass {
+        Some(g) => if g.droplet_role == 4 { return g.strength }
+        None => ()
+      }
+    }
+    0.0
+  }
+  let before_tap = strength()
+  let bx = b.x + b.w / 2.0
+  t.press_at(bx, y)
+  t.run_for(30.0)
+  t.release(bx, y)
+  t.run_for(16.0)
+  let after_tap = strength()
+  dd.release()
+  t.run_shown(springs_out)
+  require_true(before_tap > 0.95 && after_tap > 0.95, "externally held lens must stay lifted during cross-tab tap: before=\{before_tap}, after=\{after_tap}")
+
+  // Overlapping takeover: pointer hold -> external dd.press() while held -> pointer release must NOT release external press
+  t.press_at(x, y)
+  t.run_for(350.0)
+  dd.press()
+  t.run_shown(springs_out)
+  t.release(x, y)
+  t.run_shown(springs_out)
+  let after_overlap_release = strength()
+  dd.release()
+  t.run_shown(springs_out)
+  t.dispose()
+  require_true(after_overlap_release > 0.95, "pointer release must not drop lens after external dd.press() takeover: got \{after_overlap_release}")
+}

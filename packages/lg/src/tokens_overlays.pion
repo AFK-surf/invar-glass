@@ -1,0 +1,671 @@
+// Tokens, glass recipes, vector icon shapes and shared helpers for the Liquid Glass overlay,
+// navigation and feedback component family (Track B). All private identifiers are prefixed with
+// `ovl_` to stay collision-free with parallel tracks.
+
+import "dmath"
+import "headless"
+import "motion"
+import "paint"
+import "signals"
+import "ui"
+import "view"
+
+/// Three-anchor iOS 27.0 menu morph optical interpolation (`0x67 -> 0x74 -> 0x80` tint alpha,
+/// `1.2 -> 6.0 -> 14.0` blur, `14 -> 18 -> 20` bezel, `20 -> 18 -> 16` refraction, `0.60 -> 0.68 -> 0.60` rim,
+/// `chroma=0`, matching `packages/glass/src/tokens_overlays.pion`) for shared `LiquidMenu`/`Select` overlays.
+pub fn liquid_menu_morph_glass(
+  stage : Double,
+  solid~ : Int64 = clear,
+  dark? : Bool,
+  merge~ : Double = 0.0,
+  layer~ : Int = 0,
+  break_gap~ : Double = 0.0,
+) -> paint::Glass {
+  let s = clamp(stage, 0.0, 1.0)
+  let d = match dark {
+    Some(v) => v
+    None => is_dark()
+  }
+  let base_rgb = if d { 0x20202000L } else { 0xFDFCFD00L }
+  let (a_f, blur, bezel, refraction, rim) = if s <= 0.5 {
+    let u = s * 2.0
+    (
+      103.0 + (116.0 - 103.0) * u,
+      1.2 + (6.0 - 1.2) * u,
+      14.0 + (18.0 - 14.0) * u,
+      20.0 + (18.0 - 20.0) * u,
+      0.60 + (0.68 - 0.60) * u,
+    )
+  } else {
+    let u = (s - 0.5) * 2.0
+    (
+      116.0 + (128.0 - 116.0) * u,
+      6.0 + (14.0 - 6.0) * u,
+      18.0 + (20.0 - 18.0) * u,
+      18.0 + (16.0 - 18.0) * u,
+      0.68 + (0.60 - 0.68) * u,
+    )
+  }
+  let a = a_f.round().to_int64() & 0xFFL
+  let resolved_solid = if solid != clear {
+    solid
+  } else if d {
+    0x1C1C1EFFL
+  } else {
+    0xF7F7FAFFL
+  }
+  paint::Glass::liquid(
+    blur=blur,
+    tint=base_rgb | a,
+    solid=resolved_solid,
+    saturation=1.0,
+    rim=rim,
+    bezel=bezel,
+    refraction=refraction,
+    chroma=0.0,
+    merge=merge,
+    adaptive=false,
+    layer=layer,
+    break_gap=break_gap,
+  )
+}
+
+/// Three-anchor iOS 27.0 pill-popover droplet optical interpolation:
+/// - `stage = 0.0` (resting bar pill): `0x67` tint alpha, `blur = 1.2`, `bezel = 14`, `refraction = 20`, `rim = 0.60`
+/// - `stage = 0.5` (crystal-clear convex-dome liquid droplet mid-morph): `0x30` tint alpha (`~18.8%`, `regMix ≈ 0.38`),
+///   `blur = 0.9`, `bezel = -24` (whole-aperture C-infinity radial convex minifying dome pulling backdrop edges inward),
+///   `refraction = 20`, `rim = 0.85`; crosses `refraction = 0.0` continuously at `stage = 0.10` and `stage = 0.85` so the
+///   sign flip between edge-bevel (`bezel > 0`) and convex-dome (`bezel < 0`) is strictly C0-continuous.
+/// - `stage = 1.0` (settled menu panel): matches `liquid_panel_glass` (`0x80`, `blur = 14.0`, `20/16`, `rim = 0.60`).
+pub fn liquid_popover_droplet_glass(
+  stage : Double,
+  solid~ : Int64 = clear,
+  dark? : Bool,
+  merge~ : Double = 0.0,
+  layer~ : Int = 0,
+  break_gap~ : Double = 0.0,
+) -> paint::Glass {
+  let s = clamp(stage, 0.0, 1.0)
+  let d = match dark {
+    Some(v) => v
+    None => is_dark()
+  }
+  let base_rgb = if d { 0x20202000L } else { 0xFDFCFD00L }
+  let (a_f, blur, bezel, refraction, rim) = if s <= 0.5 {
+    let u = s * 2.0
+    let (bz, rf) = if s <= 0.10 {
+      (14.0, 20.0 * (1.0 - s / 0.10))
+    } else {
+      (-24.0, 20.0 * ((s - 0.10) / 0.40))
+    }
+    (
+      103.0 + (48.0 - 103.0) * u,
+      1.2 + (0.9 - 1.2) * u,
+      bz,
+      rf,
+      0.60 + (0.85 - 0.60) * u,
+    )
+  } else {
+    let u = (s - 0.5) * 2.0
+    let (bz, rf) = if s < 0.85 {
+      (-24.0, 20.0 * (1.0 - (s - 0.5) / 0.35))
+    } else {
+      (20.0, 16.0 * ((s - 0.85) / 0.15))
+    }
+    (
+      48.0 + (128.0 - 48.0) * u,
+      0.9 + (14.0 - 0.9) * u,
+      bz,
+      rf,
+      0.85 + (0.60 - 0.85) * u,
+    )
+  }
+  let a = a_f.round().to_int64() & 0xFFL
+  let resolved_solid = if solid != clear {
+    solid
+  } else if d {
+    0x1C1C1EFFL
+  } else {
+    0xF7F7FAFFL
+  }
+  paint::Glass::liquid(
+    blur=blur,
+    tint=base_rgb | a,
+    solid=resolved_solid,
+    saturation=1.0,
+    rim=rim,
+    bezel=bezel,
+    refraction=refraction,
+    chroma=0.0,
+    merge=merge,
+    adaptive=false,
+    layer=layer,
+    break_gap=break_gap,
+  )
+}
+
+/// Liquid glass material for floating panels (Menu, Popover, List, Disclosure).
+/// Unified overlay recipe: symmetric 50% liquid glass (`0xFDFCFD80L` light / `0x20202080L` dark),
+/// `blur=14.0`, `20/16` bevel refraction, and `chroma=0.0`.
+pub fn liquid_panel_glass(solid~ : Int64 = clear, dark? : Bool) -> paint::Glass {
+  let d = resolve_dark(dark)
+  paint::Glass::liquid(
+    blur=14.0,
+    tint=if d { 0x20202080L } else { 0xFDFCFD80L },
+    solid=if solid != clear { solid } else if d { 0x1C1C1EFFL } else { 0xF7F7FAFFL },
+    saturation=1.0,
+    rim=0.6,
+    bezel=20.0,
+    refraction=16.0,
+    chroma=0.0,
+    merge=0.0,
+    adaptive=false,
+  )
+}
+
+/// Liquid glass material for modal dialogs and dialog shells.
+/// Unified overlay recipe with deeper bevel: symmetric 50% liquid glass (`0xFDFCFD80L` light / `0x20202080L` dark),
+/// `blur=14.0`, `22/18` bevel refraction, `rim=0.65`, no dispersion.
+pub fn liquid_dialog_glass(solid~ : Int64 = clear, dark? : Bool) -> paint::Glass {
+  let d = resolve_dark(dark)
+  paint::Glass::liquid(
+    blur=14.0,
+    tint=if d { 0x20202080L } else { 0xFDFCFD80L },
+    solid=if solid != clear { solid } else if d { 0x1C1C1EFFL } else { 0xF7F7FAFFL },
+    saturation=1.0,
+    rim=0.65,
+    bezel=22.0,
+    refraction=18.0,
+    chroma=0.0,
+    merge=0.0,
+    adaptive=false,
+  )
+}
+
+/// Liquid glass material for detached floating sheets and action sheets.
+/// Symmetric 80% dense liquid glass (`0xFDFCFDCCL` light / `0x202020CCL` dark), `blur=14.0`, `20/20` bevel refraction.
+pub fn liquid_sheet_glass(solid~ : Int64 = clear, dark? : Bool) -> paint::Glass {
+  let d = resolve_dark(dark)
+  paint::Glass::liquid(
+    blur=14.0,
+    tint=if d { 0x202020CCL } else { 0xFDFCFDCCL },
+    solid=if solid != clear { solid } else if d { 0x1C1C1EFFL } else { 0xF7F7FAFFL },
+    saturation=1.0,
+    rim=0.6,
+    bezel=20.0,
+    refraction=20.0,
+    chroma=0.0,
+    merge=0.0,
+    adaptive=false,
+  )
+}
+
+/// Liquid glass material for floating island side drawers (`r=28pt`, 10pt outer margin).
+/// Symmetric 80% dense liquid glass (`0xFDFCFDCCL` light / `0x202020CCL` dark), `blur=14.0`, `22/22` bevel refraction.
+pub fn liquid_drawer_glass(solid~ : Int64 = clear, dark? : Bool) -> paint::Glass {
+  let d = resolve_dark(dark)
+  paint::Glass::liquid(
+    blur=14.0,
+    tint=if d { 0x202020CCL } else { 0xFDFCFDCCL },
+    solid=if solid != clear { solid } else if d { 0x1C1C1EFFL } else { 0xF7F7FAFFL },
+    saturation=1.0,
+    rim=0.6,
+    bezel=22.0,
+    refraction=22.0,
+    chroma=0.0,
+    merge=0.0,
+    adaptive=false,
+  )
+}
+
+/// Liquid glass material for floating toast capsules (`blur=12.0`, symmetric 50% tint, `14/14` bevel).
+pub fn liquid_toast_glass(solid~ : Int64 = clear, dark? : Bool) -> paint::Glass {
+  let d = resolve_dark(dark)
+  paint::Glass::liquid(
+    blur=12.0,
+    tint=if d { 0x20202080L } else { 0xFDFCFD80L },
+    solid=if solid != clear { solid } else if d { 0x1E1F24FFL } else { 0xFAFAFAFFL },
+    saturation=1.0,
+    rim=0.6,
+    bezel=14.0,
+    refraction=14.0,
+    chroma=0.0,
+    merge=0.0,
+    adaptive=false,
+  )
+}
+
+/// Liquid glass material for capsule surfaces (Select trigger, Tooltip, NavBar, Toolbar).
+pub fn liquid_capsule_glass(solid~ : Int64 = clear, dark? : Bool) -> paint::Glass {
+  let d = resolve_dark(dark)
+  paint::Glass::liquid(
+    blur=3.0,
+    tint=if d { 0x20202067L } else { 0xFDFCFD67L },
+    solid=if solid != clear { solid } else if d { 0x1E1F24FFL } else { 0xFAFAFAFFL },
+    saturation=1.0,
+    rim=0.6,
+    bezel=16.0,
+    refraction=18.0,
+    chroma=0.0,
+    merge=0.0,
+    adaptive=false,
+  )
+}
+
+/// Progressive blur soft scroll-edge backdrop (iOS 26 `UIScrollEdgeEffect.soft`): blurs and veils scrolled
+/// content progressively across the host node's `View::fades` band (`blur=8.5`, 50% `bg` veil,
+/// `saturation=1.25`, `progressive=true`), degrading to a solid `bg` alpha fade when glass_solid is enabled.
+pub fn liquid_scroll_edge_glass(bg~ : Int64 = clear, dark? : Bool) -> paint::Glass {
+  let resolved = if bg != clear {
+    bg
+  } else if resolve_dark(dark) {
+    0x121212FFL
+  } else {
+    0xFFFFFFFFL
+  }
+  paint::Glass::frosted(
+    blur=8.5,
+    tint=alpha(resolved, 0.50),
+    solid=resolved,
+    saturation=1.25,
+    progressive=true,
+  )
+}
+
+/// 0.5pt hairline border used when solid-glass fallback degrades a floating glass overlay to opaque solid, for an explicit `dark` flag.
+pub fn liquid_overlay_solid_edge_for(d : Bool) -> (Double, Int64) {
+  if d { (hairline_w, 0xFFFFFF24L) } else { (hairline_w, 0x00000018L) }
+}
+
+/// 0.5pt hairline border used when solid-glass fallback degrades a floating glass overlay to opaque solid.
+pub fn liquid_overlay_solid_edge() -> (Double, Int64) {
+  liquid_overlay_solid_edge_for(is_dark())
+}
+
+/// Calibrated outside-only ambient shadow for floating liquid glass overlays, for an explicit `dark` flag.
+pub fn glass_overlay_shadow_for(d : Bool) -> (Double, Double, Int64) {
+  if d { (16.0, 6.0, 0x00000048L) } else { (14.0, 6.0, 0x00000018L) }
+}
+
+/// Calibrated outside-only ambient shadow for floating liquid glass overlays (dialogs, drawers, toasts,
+/// tooltips, toolbars): pairs with `shadow_outside(Is(true))` for crisp floating elevation without interior haze.
+pub fn glass_overlay_shadow() -> (Double, Double, Int64) {
+  glass_overlay_shadow_for(is_dark())
+}
+
+fn ovl_row_hover(d : Bool) -> Int64 {
+  if d { 0xFFFFFF18L } else { 0x00000012L }
+}
+
+fn ovl_row_press(d : Bool) -> Int64 {
+  if d { 0xFFFFFF26L } else { 0x0000001FL }
+}
+
+fn ovl_row_selected(d : Bool) -> Int64 {
+  if d { 0x0091FF24L } else { 0x0088FF1AL }
+}
+
+fn ovl_close_ground(d : Bool) -> Int64 {
+  if d { 0xFFFFFF1CL } else { 0x00000014L }
+}
+
+fn ovl_action_pill_ground(d : Bool) -> Int64 {
+  if d { 0xFFFFFF22L } else { 0x00000016L }
+}
+
+/// A separator's ink: the content layer's `surface_for(d).separator`, so dividers and 0.5pt card edges are one weight.
+fn ovl_hairline(d : Bool) -> Int64 {
+  surface_for(d).separator
+}
+
+fn ovl_grabber_color(d : Bool) -> Int64 {
+  if d { 0xFFFFFF40L } else { 0x00000033L }
+}
+
+fn ovl_muted_ink(d : Bool) -> Int64 {
+  if d { 0xFFFFFFB8L } else { 0x000000A8L }
+}
+
+fn ovl_destructive(d : Bool) -> Int64 {
+  if d { 0xFF6961FFL } else { 0xA80010FFL }
+}
+
+fn ovl_accent_ink(d : Bool) -> Int64 {
+  match accent_override_now() {
+    Some(c) => c
+    None => if d { 0x4DA6FFFFL } else { 0x0066CCFFL }
+  }
+}
+
+fn ovl_track_color(d : Bool) -> Int64 {
+  if d { 0x78788052L } else { 0x78788029L }
+}
+
+fn ovl_status_color(status : LiquidStatus, d : Bool) -> Int64 {
+  match status {
+    Info => if d { 0x4DA6FFFFL } else { 0x0066CCFFL }
+    Success => if d { 0x4CD964FFL } else { 0x1B7E38FFL }
+    Warning => if d { 0xFFB340FFL } else { 0x9E5A00FFL }
+    Error => ovl_destructive(d)
+  }
+}
+
+let ovl_disabled_alpha : Double = 0.45
+let ovl_focus_stroke : Double = 2.0
+let ovl_focus_outset : Double = 3.0
+/// A divider is a hairline, the 0.5pt of a card's edge (`hairline_w`; a literal: a global read across files at init
+/// is not ordered).
+let ovl_hairline_h : Double = 0.5
+let ovl_float_gap : Double = 8.0
+let ovl_float_pad : Double = 8.0
+
+/// A menu: a card (20) whose 32pt items are capsules 4 in, concentric with it (20 - 4 == 16 == 32 / 2).
+let ovl_menu_radius : Double = 20.0
+let ovl_menu_pad : Double = 4.0
+/// A menu is compact: 212 to 280 wide, never a bar across the window.
+let ovl_menu_min_w : Double = 212.0
+let ovl_menu_max_w : Double = 280.0
+let ovl_menu_item_h : Double = 32.0
+let ovl_menu_item_px : Double = 10.0
+let ovl_menu_item_py : Double = 5.0
+let ovl_menu_item_gap : Double = 8.0
+let ovl_menu_item_gap_y : Double = 2.0
+let ovl_menu_sep_px : Double = 10.0
+let ovl_menu_sep_py : Double = 4.0
+let ovl_menu_icon_size : Double = 15.0
+let ovl_menu_check_w : Double = 15.0
+
+let ovl_select_h : Double = 32.0
+let ovl_select_px : Double = 11.0
+let ovl_select_radius : Double = 16.0
+let ovl_select_gap : Double = 7.0
+let ovl_select_chevron : Double = 13.0
+
+let ovl_popover_radius : Double = 28.0
+/// An overlay's inset: 12 in from its 28 corner, so the 32pt controls in its corners stay concentric (28 - 12 == 16).
+/// Bare words and title blocks take `overlay_text_inset` more (20 from the edge, as a dialog's and a sheet's).
+let ovl_popover_pad : Double = 12.0
+
+let ovl_dialog_radius : Double = 28.0
+
+/// A content panel: a card. A floating panel is an overlay, `ovl_panel_floating_radius`.
+let ovl_panel_radius : Double = 20.0
+let ovl_panel_floating_radius : Double = 28.0
+let ovl_panel_pad : Double = 16.0
+
+let ovl_tooltip_px : Double = 12.0
+let ovl_tooltip_py : Double = 6.0
+let ovl_tooltip_max_w : Double = 260.0
+
+let ovl_sheet_radius : Double = 28.0
+let ovl_sheet_expanded_top_radius : Double = 28.0
+let ovl_sheet_compact_w : Double = 600.0
+/// A sheet's width on a wide window: compact, as an action sheet's; wide forms pass their own.
+let ovl_sheet_w : Double = 380.0
+let ovl_sheet_compact_hdr_pad : Double = 16.0
+let ovl_sheet_compact_btn_size : Double = 44.0
+let ovl_sheet_compact_icon_size : Double = 16.0
+let ovl_sheet_compact_grabber_w : Double = 58.0
+let ovl_sheet_inset : Double = 10.0
+
+/// A compact (phone) sheet stands `ovl_sheet_inset` in from the screen's edges: its corner follows the screen's,
+/// concentric with it, at least an overlay's 28.
+fn ovl_sheet_compact_r() -> Double {
+  dmax(ui::window_corner() - ovl_sheet_inset, r_overlay)
+}
+let ovl_sheet_wide_inset : Double = 12.0
+let ovl_sheet_pad : Double = 20.0
+let ovl_sheet_footer_pad : Double = 12.0
+let ovl_sheet_gap : Double = 12.0
+let ovl_sheet_grabber_w : Double = 36.0
+let ovl_sheet_grabber_h : Double = 4.0
+let ovl_sheet_hdr_pr : Double = 12.0
+let ovl_sheet_hdr_pr_expanded : Double = 8.0
+let ovl_sheet_drag_dismiss : Double = 80.0
+let ovl_sheet_drag_vel : Double = 450.0
+let ovl_sheet_overpull_max : Double = 20.0
+
+let ovl_drawer_inset : Double = 10.0
+let ovl_drawer_radius : Double = 28.0
+let ovl_drawer_pad : Double = 12.0
+let ovl_drawer_hdr_pl : Double = 16.0
+let ovl_drawer_scrim_alpha : Double = 0.18
+let ovl_drawer_overpull_max : Double = 16.0
+let ovl_drawer_dismiss_ratio : Double = 0.32
+let ovl_drawer_dismiss_vel : Double = 450.0
+let ovl_drawer_leave_ms : Double = 320.0
+
+let ovl_close_btn_size : Double = 32.0
+let ovl_close_icon_size : Double = 12.0
+
+let ovl_action_radius : Double = 28.0
+let ovl_action_pad : Double = 8.0
+let ovl_action_item_h : Double = 40.0
+let ovl_action_gap : Double = 8.0
+let ovl_action_hdr_px : Double = 14.0
+let ovl_action_hdr_py : Double = 10.0
+
+let ovl_toast_radius : Double = 20.0
+let ovl_toast_px : Double = 14.0
+let ovl_toast_pr : Double = 6.0
+let ovl_toast_py : Double = 6.0
+let ovl_toast_gap : Double = 10.0
+let ovl_toast_icon_size : Double = 18.0
+let ovl_toast_action_h : Double = 28.0
+let ovl_toast_action_px : Double = 10.0
+let ovl_toast_close_size : Double = 28.0
+
+let ovl_progress_gap : Double = 6.0
+let ovl_progress_sweep_w : Double = 0.36
+
+let ovl_nav_px : Double = 10.0
+let ovl_nav_gap : Double = 12.0
+let ovl_toolbar_px : Double = 3.0
+let ovl_toolbar_gap : Double = 2.0
+
+/// A grouped list card on a page: a card (20) whose rows run edge to edge (pad 0), its first and last rows taking its
+/// corners, a single row a 40pt capsule (as Settings' Sign Out).
+let ovl_list_radius : Double = 20.0
+let ovl_list_pad : Double = 0.0
+let ovl_list_row_min_h : Double = 40.0
+let ovl_list_row_px : Double = 12.0
+let ovl_list_row_gap : Double = 10.0
+let ovl_list_sep_inset : Double = 12.0
+let ovl_list_sep_py : Double = 3.0
+
+let ovl_turn_quarter : Double = 1.5707963267948966
+let ovl_turn_half : Double = 3.141592653589793
+
+let ovl_list_gap_nodiv : Double = 4.0
+/// Row gap of a borderless (`flat`) list inside an enclosing surface: rows separated by space alone, no hairlines.
+let ovl_list_gap_flat : Double = 2.0
+let ovl_list_meta_px : Double = 14.0
+let ovl_list_meta_py : Double = 6.0
+let ovl_list_chevron : Double = 14.0
+
+let ovl_disc_radius : Double = 20.0
+let ovl_disc_pad : Double = 4.0
+let ovl_disc_hdr_px : Double = 12.0
+let ovl_disc_hdr_py : Double = 10.0
+let ovl_disc_body_px : Double = 12.0
+let ovl_disc_body_py : Double = 10.0
+let ovl_disc_chevron : Double = 14.0
+
+let ovl_type_title : Double = 18.0
+let ovl_type_heading : Double = 15.0
+let ovl_type_body : Double = 14.0
+let ovl_type_sub : Double = 13.0
+let ovl_type_meta : Double = 12.0
+let ovl_weight_semibold : Int = 600
+let ovl_text_gap : Double = 2.0
+
+/// A tooltip is a control-sized capsule: half its one-line height, kept as it wraps.
+let ovl_tooltip_radius : Double = ovl_tooltip_py + ovl_type_sub * 1.4 / 2.0
+
+/// A list row's first line box (body words at `words_at`'s 1.4 line height): 19.6pt.
+let ovl_list_first_line_h : Double = ovl_type_body * 1.4
+/// A list row's vertical padding: what centres one first line in the row's minimum height
+/// (`10.2 + 19.6 + 10.2 == 40`). Rows lay out `Along::Start`, so a wrapped title or a subtitle grows the row
+/// downward while every trailing part stays on the first line.
+let ovl_list_row_py : Double = (ovl_list_row_min_h - ovl_list_first_line_h) / 2.0
+/// Top margins that centre an 18pt icon, a 14pt chevron and 13pt words on that first line box.
+let ovl_first_line_icon_pt : Double = (ovl_list_first_line_h - ovl_toast_icon_size) / 2.0
+let ovl_first_line_chevron_pt : Double = (ovl_list_first_line_h - ovl_list_chevron) / 2.0
+let ovl_first_line_sub_pt : Double = (ovl_list_first_line_h - ovl_type_sub * 1.4) / 2.0
+
+/// Map `headless::Placement` to `View::beside` `(Side, Along)`.
+fn ovl_beside_of(p : headless::Placement) -> (view::Side, view::Along) {
+  match p {
+    BelowStart => (view::Side::Bottom, view::Along::Start)
+    BelowCenter => (view::Side::Bottom, view::Along::Middle)
+    BelowEnd => (view::Side::Bottom, view::Along::End)
+    AboveStart => (view::Side::Top, view::Along::Start)
+    AboveCenter => (view::Side::Top, view::Along::Middle)
+    AboveEnd => (view::Side::Top, view::Along::End)
+    RightStart => (view::Side::Right, view::Along::Start)
+    RightCenter => (view::Side::Right, view::Along::Middle)
+    RightEnd => (view::Side::Right, view::Along::End)
+    LeftStart => (view::Side::Left, view::Along::Start)
+    LeftCenter => (view::Side::Left, view::Along::Middle)
+    LeftEnd => (view::Side::Left, view::Along::End)
+  }
+}
+
+/// Smooth hover + press + optional selected ground inside a glass container using closed-form
+/// `motion::hover_fade` (avoids raw hover ground snapping).
+fn ovl_attach_row_ground(
+  node : view::View,
+  hovered : () -> Bool,
+  pressed : () -> Bool,
+  selected~ : () -> Bool = fn() { false },
+  disabled~ : () -> Bool = fn() { false },
+) -> Unit {
+  let hover_t = motion::hover_fade(node, fn() { hovered() && !disabled() })
+  let press_t = motion::hover_fade(node, fn() { pressed() && !disabled() }, duration_ms=motion::pointer_tap_ms)
+  let _ = node.ground(
+    view::Live::By(fn() {
+      let d = is_dark_in(node)
+      let base = if selected() { ovl_row_selected(d) } else { clear }
+      let h = hover_t()
+      let p = press_t()
+      let with_hover = if h > 0.001 { over(base, alpha(ovl_row_hover(d), h)) } else { base }
+      if p > 0.001 {
+        over(with_hover, alpha(ovl_row_press(d), p))
+      } else {
+        with_hover
+      }
+    }),
+  )
+}
+
+fn ovl_check_shapes(size : Double, color : Int64) -> Array[paint::Shape] {
+  let s = size / 16.0
+  let pts : Array[Double] = [3.0 * s, 8.5 * s, 6.5 * s, 12.0 * s, 13.0 * s, 4.5 * s]
+  [paint::shape_of([(pts, false)], stroke=color, width=1.8 * s)]
+}
+
+fn ovl_chevron_down_shapes(size : Double, color : Int64) -> Array[paint::Shape] {
+  let s = size / 16.0
+  let pts : Array[Double] = [3.5 * s, 6.0 * s, 8.0 * s, 10.5 * s, 12.5 * s, 6.0 * s]
+  [paint::shape_of([(pts, false)], stroke=color, width=1.6 * s)]
+}
+
+fn ovl_chevron_right_shapes(size : Double, color : Int64) -> Array[paint::Shape] {
+  let s = size / 16.0
+  let pts : Array[Double] = [6.0 * s, 3.5 * s, 10.5 * s, 8.0 * s, 6.0 * s, 12.5 * s]
+  [paint::shape_of([(pts, false)], stroke=color, width=1.6 * s)]
+}
+
+fn ovl_chevron_left_shapes(size : Double, color : Int64) -> Array[paint::Shape] {
+  let s = size / 16.0
+  let pts : Array[Double] = [10.0 * s, 3.5 * s, 5.5 * s, 8.0 * s, 10.0 * s, 12.5 * s]
+  [paint::shape_of([(pts, false)], stroke=color, width=1.8 * s)]
+}
+
+fn ovl_close_shapes(size : Double, color : Int64) -> Array[paint::Shape] {
+  let s = size / 16.0
+  let a : Array[Double] = [4.0 * s, 4.0 * s, 12.0 * s, 12.0 * s]
+  let b : Array[Double] = [12.0 * s, 4.0 * s, 4.0 * s, 12.0 * s]
+  [paint::shape_of([(a, false), (b, false)], stroke=color, width=1.8 * s)]
+}
+
+fn ovl_arc_pts(cx : Double, cy : Double, r : Double, from : Double, to : Double, steps : Int) -> Array[Double] {
+  let n = if steps < 4 { 4 } else { steps }
+  let pts : Array[Double] = []
+  let mut i = 0
+  while i <= n {
+    let a = from + (to - from) * i.to_double() / n.to_double()
+    pts.push(cx + r * dmath::cos(a))
+    pts.push(cy + r * dmath::sin(a))
+    i += 1
+  }
+  pts
+}
+
+fn ovl_status_shapes(status : LiquidStatus, size : Double, color : Int64) -> Array[paint::Shape] {
+  let s = size / 20.0
+  let pi = 3.141592653589793
+  let w = 1.7 * s
+  match status {
+    Info => {
+      let ring = ovl_arc_pts(10.0 * s, 10.0 * s, 8.0 * s, 0.0, 2.0 * pi, 32)
+      let dot : Array[Double] = [10.0 * s, 6.2 * s, 10.0 * s, 6.8 * s]
+      let stem : Array[Double] = [10.0 * s, 9.2 * s, 10.0 * s, 14.0 * s]
+      [paint::shape_of([(ring, true), (dot, false), (stem, false)], stroke=color, width=w)]
+    }
+    Success => {
+      let ring = ovl_arc_pts(10.0 * s, 10.0 * s, 8.0 * s, 0.0, 2.0 * pi, 32)
+      let chk : Array[Double] = [6.2 * s, 10.2 * s, 8.8 * s, 12.8 * s, 14.0 * s, 7.4 * s]
+      [paint::shape_of([(ring, true), (chk, false)], stroke=color, width=w)]
+    }
+    Warning => {
+      let tri : Array[Double] = [10.0 * s, 2.8 * s, 17.6 * s, 16.4 * s, 2.4 * s, 16.4 * s]
+      let bar : Array[Double] = [10.0 * s, 7.5 * s, 10.0 * s, 11.8 * s]
+      let dot : Array[Double] = [10.0 * s, 14.0 * s, 10.0 * s, 14.6 * s]
+      [paint::shape_of([(tri, true), (bar, false), (dot, false)], stroke=color, width=w)]
+    }
+    Error => {
+      let ring = ovl_arc_pts(10.0 * s, 10.0 * s, 8.0 * s, 0.0, 2.0 * pi, 32)
+      let a : Array[Double] = [7.0 * s, 7.0 * s, 13.0 * s, 13.0 * s]
+      let b : Array[Double] = [13.0 * s, 7.0 * s, 7.0 * s, 13.0 * s]
+      [paint::shape_of([(ring, true), (a, false), (b, false)], stroke=color, width=w)]
+    }
+  }
+}
+
+fn ovl_ring_shapes(
+  size : Double,
+  stroke : Double,
+  start_turn : Double,
+  sweep_turn : Double,
+  color : Int64,
+  track : Int64,
+) -> Array[paint::Shape] {
+  let mid = size / 2.0
+  let r = if size / 2.0 - stroke / 2.0 > 1.0 { size / 2.0 - stroke / 2.0 } else { 1.0 }
+  let pi = 3.141592653589793
+  let full = ovl_arc_pts(mid, mid, r, 0.0, 2.0 * pi, 48)
+  let shapes : Array[paint::Shape] = [paint::shape_of([(full, true)], stroke=track, width=stroke)]
+  let clamped = clamp(sweep_turn, 0.0, 1.0)
+  if clamped > 0.001 {
+    let from = -0.5 * pi + start_turn * 2.0 * pi
+    let to = from + clamped * 2.0 * pi
+    shapes.push(paint::shape_of([(ovl_arc_pts(mid, mid, r, from, to, 48), false)], stroke=color, width=stroke))
+  }
+  shapes
+}
+
+// `sc`: what it follows `open` for, let go of with it; `within`: where the change is a transition (`sc` unless said).
+fn ovl_transitioned_bool(sc : view::View, open : () -> Bool, within? : view::View) -> () -> Bool {
+  let shown = signals::signal(signals::untracked(open))
+  let tx = match within {
+    Some(w) => w
+    None => sc
+  }
+  sc.reacts(
+    open,
+    fn(on : Bool) -> Unit { view::transition(within=tx, fn() { shown.set(on) }) },
+    at_start=false,
+  )
+  fn() { shown.get() }
+}
