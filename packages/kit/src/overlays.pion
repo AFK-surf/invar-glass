@@ -8,24 +8,31 @@ import "signals"
 import "ui"
 import "view"
 
-let sheet_places : Map[String, (Double, Double, Double, Double)] = Map::new()
-let sheet_tops : Map[String, Double] = Map::new()
-let sheet_rests : Map[String, Double] = Map::new()
+struct SheetState {
+  owner : Int
+  mut place : Option[(Double, Double, Double, Double)]
+  mut rest : Double
+}
+
+let sheets : ui::WindowSlot[Map[String, SheetState]] = ui::WindowSlot::new(fn() { Map::new() })
 
 pub fn sheet_place(key : String) -> Option[(Double, Double, Double, Double)] {
-  sheet_places.get(key)
+  match sheets.untracked().get(key) {
+    Some(state) => state.place
+    None => None
+  }
 }
 
 pub fn sheet_top(key : String) -> Double {
-  match sheet_tops.get(key) {
-    Some(y) => y
+  match sheet_place(key) {
+    Some((_, y, _, _)) => y
     None => 0.0
   }
 }
 
 pub fn sheet_rest(key : String) -> Double {
-  match sheet_rests.get(key) {
-    Some(t) => t
+  match sheets.untracked().get(key) {
+    Some(state) => state.rest
     None => 0.0
   }
 }
@@ -286,9 +293,20 @@ pub fn sheet(
   let slide = motion::NodeWay::new(if signals::untracked(open) { 0.0 } else { height })
   parent.box(fn(host_box : view::View) -> Unit {
     host_box.over(view::Live::Is(true))
+    // Keep callbacks bound to this mount even while an older sheet is leaving.
+    let entries = sheets.untracked()
+    let owner = view::next_phys_id()
+    let state = SheetState::{ owner, place: None, rest: 0.0 }
+    entries[key] = state
+    host_box.owns(fn() {
+      match entries.get(key) {
+        Some(current) => if current.owner == owner { entries.remove(key) }
+        None => ()
+      }
+    })
     host_box.reacts(open, fn(on : Bool) -> Unit {
       slide.go(host_box, if on { 0.0 } else { height }, motion::carousel_spring)
-      sheet_rests[key] = slide.end()
+      state.rest = slide.end()
     }, at_start=false)
     host_box.show(open, fn(layer : view::View) -> Unit {
       layer
@@ -326,8 +344,7 @@ pub fn sheet(
             fn(pair : (Double, Double)) -> Unit {
               let (y, lw) = pair
               let w = if lw > 0.0 { lw } else { panel.laid_size().0 }
-              sheet_tops[key] = y
-              sheet_places[key] = (0.0, y, w, height)
+              state.place = Some((0.0, y, w, height))
             },
             at_start=true,
           )
