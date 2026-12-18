@@ -613,3 +613,52 @@ test "kit_radial_glow_single_node_and_reactive_color" {
   debug_assert(ui::image_bytes_for(second_key).is_some(), "updated glow image is registered in ui")
   t.dispose()
 }
+
+test "same-key sheets keep independent geometry and timing across windows and remounts" {
+  let first = signals::signal(false)
+  let second = signals::signal(false)
+  let mounted = signals::signal(true)
+  let replace = signals::signal(false)
+  let add = fn(p : view::View, open : signals::Signal[Bool], height : Double) {
+    let _ = sheet(p, "shared", fn() { open.get() }, fn() { open.set(false) }, height=height, fn(_s : view::View) {})
+  }
+  let t = ui::Tester::tree(fn(root : view::View) {
+    root.show(fn() { mounted.get() }, fn(p : view::View) { add(p, first, 180.0) }) |> ignore
+    root.show(fn() { replace.get() }, fn(p : view::View) { add(p, first, 240.0) }) |> ignore
+  }, windows_beside=true, transitions_only=false)
+  ui::set_window_tree(fn(_wid : Int, _what : String) -> (view::View) -> Unit {
+    fn(root : view::View) { add(root, second, 320.0) }
+  })
+  t.draw()
+  let other = ui::window_open_here("other")
+  t.draw()
+  first.set(true)
+  t.draw()
+  t.run_for(80.0)
+  let top = sheet_top("shared")
+  let rest = sheet_rest("shared")
+  t.in_window(other, fn() { second.set(true) })
+  t.draw()
+  let check = fn(height : Double) {
+    match sheet_place("shared") {
+      Some((_, y, _, h)) => debug_assert(h == height && y == sheet_top("shared"), "sheet geometry")
+      None => abort("missing sheet")
+    }
+  }
+  check(180.0)
+  debug_assert(sheet_top("shared") == top && sheet_rest("shared") == rest && rest > 0.0, "first motion unchanged")
+  t.in_window(other, fn() {
+    check(320.0)
+    debug_assert(sheet_top("shared") != top && sheet_rest("shared") != rest, "independent motion")
+  })
+  replace.set(true)
+  t.draw()
+  mounted.set(false)
+  t.draw()
+  check(240.0)
+  replace.set(false)
+  t.draw()
+  debug_assert(sheet_place("shared") is None && sheet_top("shared") == 0.0 && sheet_rest("shared") == 0.0, "unmounted")
+  t.in_window(other, fn() { check(320.0) })
+  t.dispose()
+}
