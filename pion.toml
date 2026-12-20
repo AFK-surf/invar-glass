@@ -6,21 +6,21 @@ glass = { path = "packages/glass" }
 lg = { path = "packages/lg" }
 kit = { path = "packages/kit" }
 lg_pages = { path = "packages/lg_pages" }
-code_field = { git = "https://github.com/AFK-surf/invar.git", rev = "76732f36b74628eaaedcd140b0147a2dd580cee7", subdir = "packages/code_field" }
-collections = { git = "https://github.com/AFK-surf/invar.git", rev = "76732f36b74628eaaedcd140b0147a2dd580cee7", subdir = "packages/collections" }
-color = { git = "https://github.com/AFK-surf/invar.git", rev = "76732f36b74628eaaedcd140b0147a2dd580cee7", subdir = "packages/color" }
-dmath = { git = "https://github.com/AFK-surf/invar.git", rev = "76732f36b74628eaaedcd140b0147a2dd580cee7", subdir = "packages/dmath" }
-halt = { git = "https://github.com/AFK-surf/invar.git", rev = "76732f36b74628eaaedcd140b0147a2dd580cee7", subdir = "packages/halt" }
-headless = { git = "https://github.com/AFK-surf/invar.git", rev = "76732f36b74628eaaedcd140b0147a2dd580cee7", subdir = "packages/headless" }
-headless_core = { git = "https://github.com/AFK-surf/invar.git", rev = "76732f36b74628eaaedcd140b0147a2dd580cee7", subdir = "packages/headless_core" }
-hostapi = { git = "https://github.com/AFK-surf/invar.git", rev = "76732f36b74628eaaedcd140b0147a2dd580cee7", subdir = "packages/hostapi" }
-icons = { git = "https://github.com/AFK-surf/invar.git", rev = "76732f36b74628eaaedcd140b0147a2dd580cee7", subdir = "packages/icons" }
-motion = { git = "https://github.com/AFK-surf/invar.git", rev = "76732f36b74628eaaedcd140b0147a2dd580cee7", subdir = "packages/motion" }
-paint = { git = "https://github.com/AFK-surf/invar.git", rev = "76732f36b74628eaaedcd140b0147a2dd580cee7", subdir = "packages/paint" }
-pixels = { git = "https://github.com/AFK-surf/invar.git", rev = "76732f36b74628eaaedcd140b0147a2dd580cee7", subdir = "packages/pixels" }
-signals = { git = "https://github.com/AFK-surf/invar.git", rev = "76732f36b74628eaaedcd140b0147a2dd580cee7", subdir = "packages/signals" }
-terminal = { git = "https://github.com/AFK-surf/invar.git", rev = "76732f36b74628eaaedcd140b0147a2dd580cee7", subdir = "packages/terminal" }
-text = { git = "https://github.com/AFK-surf/invar.git", rev = "76732f36b74628eaaedcd140b0147a2dd580cee7", subdir = "packages/text" }
-textdiff = { git = "https://github.com/AFK-surf/invar.git", rev = "76732f36b74628eaaedcd140b0147a2dd580cee7", subdir = "packages/textdiff" }
-ui = { git = "https://github.com/AFK-surf/invar.git", rev = "76732f36b74628eaaedcd140b0147a2dd580cee7", subdir = "packages/ui" }
-view = { git = "https://github.com/AFK-surf/invar.git", rev = "76732f36b74628eaaedcd140b0147a2dd580cee7", subdir = "packages/view" }
+code_field = { git = "https://github.com/AFK-surf/invar.git", rev = "8272fe2096b7ab5ede10c5f8534af2a9e4012c01", subdir = "packages/code_field" }
+collections = { git = "https://github.com/AFK-surf/invar.git", rev = "8272fe2096b7ab5ede10c5f8534af2a9e4012c01", subdir = "packages/collections" }
+color = { git = "https://github.com/AFK-surf/invar.git", rev = "8272fe2096b7ab5ede10c5f8534af2a9e4012c01", subdir = "packages/color" }
+dmath = { git = "https://github.com/AFK-surf/invar.git", rev = "8272fe2096b7ab5ede10c5f8534af2a9e4012c01", subdir = "packages/dmath" }
+halt = { git = "https://github.com/AFK-surf/invar.git", rev = "8272fe2096b7ab5ede10c5f8534af2a9e4012c01", subdir = "packages/halt" }
+headless = { git = "https://github.com/AFK-surf/invar.git", rev = "8272fe2096b7ab5ede10c5f8534af2a9e4012c01", subdir = "packages/headless" }
+headless_core = { git = "https://github.com/AFK-surf/invar.git", rev = "8272fe2096b7ab5ede10c5f8534af2a9e4012c01", subdir = "packages/headless_core" }
+hostapi = { git = "https://github.com/AFK-surf/invar.git", rev = "8272fe2096b7ab5ede10c5f8534af2a9e4012c01", subdir = "packages/hostapi" }
+icons = { git = "https://github.com/AFK-surf/invar.git", rev = "8272fe2096b7ab5ede10c5f8534af2a9e4012c01", subdir = "packages/icons" }
+motion = { git = "https://github.com/AFK-surf/invar.git", rev = "8272fe2096b7ab5ede10c5f8534af2a9e4012c01", subdir = "packages/motion" }
+paint = { git = "https://github.com/AFK-surf/invar.git", rev = "8272fe2096b7ab5ede10c5f8534af2a9e4012c01", subdir = "packages/paint" }
+pixels = { git = "https://github.com/AFK-surf/invar.git", rev = "8272fe2096b7ab5ede10c5f8534af2a9e4012c01", subdir = "packages/pixels" }
+signals = { git = "https://github.com/AFK-surf/invar.git", rev = "8272fe2096b7ab5ede10c5f8534af2a9e4012c01", subdir = "packages/signals" }
+terminal = { git = "https://github.com/AFK-surf/invar.git", rev = "8272fe2096b7ab5ede10c5f8534af2a9e4012c01", subdir = "packages/terminal" }
+text = { git = "https://github.com/AFK-surf/invar.git", rev = "8272fe2096b7ab5ede10c5f8534af2a9e4012c01", subdir = "packages/text" }
+textdiff = { git = "https://github.com/AFK-surf/invar.git", rev = "8272fe2096b7ab5ede10c5f8534af2a9e4012c01", subdir = "packages/textdiff" }
+ui = { git = "https://github.com/AFK-surf/invar.git", rev = "8272fe2096b7ab5ede10c5f8534af2a9e4012c01", subdir = "packages/ui" }
+view = { git = "https://github.com/AFK-surf/invar.git", rev = "8272fe2096b7ab5ede10c5f8534af2a9e4012c01", subdir = "packages/view" }
