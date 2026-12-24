@@ -11,22 +11,22 @@ subdir = "packages/base64"
 [[package]]
 name = "code_field"
 git = "https://github.com/AFK-surf/invar.git"
-ref = "rev:cee0694f5c07dcc9fe1a11b04f370e70ecb4d29d"
-rev = "cee0694f5c07dcc9fe1a11b04f370e70ecb4d29d"
+ref = "rev:bd02546b32eb0485ba5fc363a0743d2ee069db3f"
+rev = "bd02546b32eb0485ba5fc363a0743d2ee069db3f"
 subdir = "packages/code_field"
 
 [[package]]
 name = "collections"
 git = "https://github.com/AFK-surf/invar.git"
-ref = "rev:cee0694f5c07dcc9fe1a11b04f370e70ecb4d29d"
-rev = "cee0694f5c07dcc9fe1a11b04f370e70ecb4d29d"
+ref = "rev:bd02546b32eb0485ba5fc363a0743d2ee069db3f"
+rev = "bd02546b32eb0485ba5fc363a0743d2ee069db3f"
 subdir = "packages/collections"
 
 [[package]]
 name = "color"
 git = "https://github.com/AFK-surf/invar.git"
-ref = "rev:cee0694f5c07dcc9fe1a11b04f370e70ecb4d29d"
-rev = "cee0694f5c07dcc9fe1a11b04f370e70ecb4d29d"
+ref = "rev:bd02546b32eb0485ba5fc363a0743d2ee069db3f"
+rev = "bd02546b32eb0485ba5fc363a0743d2ee069db3f"
 subdir = "packages/color"
 
 [[package]]
@@ -39,8 +39,8 @@ subdir = "packages/diff"
 [[package]]
 name = "dmath"
 git = "https://github.com/AFK-surf/invar.git"
-ref = "rev:cee0694f5c07dcc9fe1a11b04f370e70ecb4d29d"
-rev = "cee0694f5c07dcc9fe1a11b04f370e70ecb4d29d"
+ref = "rev:bd02546b32eb0485ba5fc363a0743d2ee069db3f"
+rev = "bd02546b32eb0485ba5fc363a0743d2ee069db3f"
 subdir = "packages/dmath"
 
 [[package]]
@@ -60,36 +60,36 @@ subdir = "packages/flate"
 [[package]]
 name = "halt"
 git = "https://github.com/AFK-surf/invar.git"
-ref = "rev:cee0694f5c07dcc9fe1a11b04f370e70ecb4d29d"
-rev = "cee0694f5c07dcc9fe1a11b04f370e70ecb4d29d"
+ref = "rev:bd02546b32eb0485ba5fc363a0743d2ee069db3f"
+rev = "bd02546b32eb0485ba5fc363a0743d2ee069db3f"
 subdir = "packages/halt"
 
 [[package]]
 name = "headless"
 git = "https://github.com/AFK-surf/invar.git"
-ref = "rev:cee0694f5c07dcc9fe1a11b04f370e70ecb4d29d"
-rev = "cee0694f5c07dcc9fe1a11b04f370e70ecb4d29d"
+ref = "rev:bd02546b32eb0485ba5fc363a0743d2ee069db3f"
+rev = "bd02546b32eb0485ba5fc363a0743d2ee069db3f"
 subdir = "packages/headless"
 
 [[package]]
 name = "headless_core"
 git = "https://github.com/AFK-surf/invar.git"
-ref = "rev:cee0694f5c07dcc9fe1a11b04f370e70ecb4d29d"
-rev = "cee0694f5c07dcc9fe1a11b04f370e70ecb4d29d"
+ref = "rev:bd02546b32eb0485ba5fc363a0743d2ee069db3f"
+rev = "bd02546b32eb0485ba5fc363a0743d2ee069db3f"
 subdir = "packages/headless_core"
 
 [[package]]
 name = "hostapi"
 git = "https://github.com/AFK-surf/invar.git"
-ref = "rev:cee0694f5c07dcc9fe1a11b04f370e70ecb4d29d"
-rev = "cee0694f5c07dcc9fe1a11b04f370e70ecb4d29d"
+ref = "rev:bd02546b32eb0485ba5fc363a0743d2ee069db3f"
+rev = "bd02546b32eb0485ba5fc363a0743d2ee069db3f"
 subdir = "packages/hostapi"
 
 [[package]]
 name = "icons"
 git = "https://github.com/AFK-surf/invar.git"
-ref = "rev:cee0694f5c07dcc9fe1a11b04f370e70ecb4d29d"
-rev = "cee0694f5c07dcc9fe1a11b04f370e70ecb4d29d"
+ref = "rev:bd02546b32eb0485ba5fc363a0743d2ee069db3f"
+rev = "bd02546b32eb0485ba5fc363a0743d2ee069db3f"
 subdir = "packages/icons"
 
 [[package]]
@@ -102,8 +102,8 @@ subdir = "packages/jpeg"
 [[package]]
 name = "motion"
 git = "https://github.com/AFK-surf/invar.git"
-ref = "rev:cee0694f5c07dcc9fe1a11b04f370e70ecb4d29d"
-rev = "cee0694f5c07dcc9fe1a11b04f370e70ecb4d29d"
+ref = "rev:bd02546b32eb0485ba5fc363a0743d2ee069db3f"
+rev = "bd02546b32eb0485ba5fc363a0743d2ee069db3f"
 subdir = "packages/motion"
 
 [[package]]
@@ -116,15 +116,15 @@ subdir = "packages/ordered_collections"
 [[package]]
 name = "paint"
 git = "https://github.com/AFK-surf/invar.git"
-ref = "rev:cee0694f5c07dcc9fe1a11b04f370e70ecb4d29d"
-rev = "cee0694f5c07dcc9fe1a11b04f370e70ecb4d29d"
+ref = "rev:bd02546b32eb0485ba5fc363a0743d2ee069db3f"
+rev = "bd02546b32eb0485ba5fc363a0743d2ee069db3f"
 subdir = "packages/paint"
 
 [[package]]
 name = "pixels"
 git = "https://github.com/AFK-surf/invar.git"
-ref = "rev:cee0694f5c07dcc9fe1a11b04f370e70ecb4d29d"
-rev = "cee0694f5c07dcc9fe1a11b04f370e70ecb4d29d"
+ref = "rev:bd02546b32eb0485ba5fc363a0743d2ee069db3f"
+rev = "bd02546b32eb0485ba5fc363a0743d2ee069db3f"
 subdir = "packages/pixels"
 
 [[package]]
@@ -137,29 +137,29 @@ subdir = "packages/png"
 [[package]]
 name = "signals"
 git = "https://github.com/AFK-surf/invar.git"
-ref = "rev:cee0694f5c07dcc9fe1a11b04f370e70ecb4d29d"
-rev = "cee0694f5c07dcc9fe1a11b04f370e70ecb4d29d"
+ref = "rev:bd02546b32eb0485ba5fc363a0743d2ee069db3f"
+rev = "bd02546b32eb0485ba5fc363a0743d2ee069db3f"
 subdir = "packages/signals"
 
 [[package]]
 name = "terminal"
 git = "https://github.com/AFK-surf/invar.git"
-ref = "rev:cee0694f5c07dcc9fe1a11b04f370e70ecb4d29d"
-rev = "cee0694f5c07dcc9fe1a11b04f370e70ecb4d29d"
+ref = "rev:bd02546b32eb0485ba5fc363a0743d2ee069db3f"
+rev = "bd02546b32eb0485ba5fc363a0743d2ee069db3f"
 subdir = "packages/terminal"
 
 [[package]]
 name = "text"
 git = "https://github.com/AFK-surf/invar.git"
-ref = "rev:cee0694f5c07dcc9fe1a11b04f370e70ecb4d29d"
-rev = "cee0694f5c07dcc9fe1a11b04f370e70ecb4d29d"
+ref = "rev:bd02546b32eb0485ba5fc363a0743d2ee069db3f"
+rev = "bd02546b32eb0485ba5fc363a0743d2ee069db3f"
 subdir = "packages/text"
 
 [[package]]
 name = "textdiff"
 git = "https://github.com/AFK-surf/invar.git"
-ref = "rev:cee0694f5c07dcc9fe1a11b04f370e70ecb4d29d"
-rev = "cee0694f5c07dcc9fe1a11b04f370e70ecb4d29d"
+ref = "rev:bd02546b32eb0485ba5fc363a0743d2ee069db3f"
+rev = "bd02546b32eb0485ba5fc363a0743d2ee069db3f"
 subdir = "packages/textdiff"
 
 [[package]]
@@ -172,8 +172,8 @@ subdir = "packages/thumbhash"
 [[package]]
 name = "ui"
 git = "https://github.com/AFK-surf/invar.git"
-ref = "rev:cee0694f5c07dcc9fe1a11b04f370e70ecb4d29d"
-rev = "cee0694f5c07dcc9fe1a11b04f370e70ecb4d29d"
+ref = "rev:bd02546b32eb0485ba5fc363a0743d2ee069db3f"
+rev = "bd02546b32eb0485ba5fc363a0743d2ee069db3f"
 subdir = "packages/ui"
 
 [[package]]
@@ -193,8 +193,8 @@ subdir = "packages/utf16"
 [[package]]
 name = "view"
 git = "https://github.com/AFK-surf/invar.git"
-ref = "rev:cee0694f5c07dcc9fe1a11b04f370e70ecb4d29d"
-rev = "cee0694f5c07dcc9fe1a11b04f370e70ecb4d29d"
+ref = "rev:bd02546b32eb0485ba5fc363a0743d2ee069db3f"
+rev = "bd02546b32eb0485ba5fc363a0743d2ee069db3f"
 subdir = "packages/view"
 
 [[package]]
