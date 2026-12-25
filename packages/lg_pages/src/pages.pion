@@ -32,6 +32,7 @@ fn words_track(size : Double, weight : Int, track : Double) -> view::WordsLook {
     max_lines: 0,
     tabular: None,
     diagonal_fractions: false,
+    pretty: false,
   }
 }
 
@@ -46,6 +47,7 @@ fn words_line(size : Double, weight : Int, line : Double, wrap~ : Bool = false) 
     max_lines: 0,
     tabular: None,
     diagonal_fractions: false,
+    pretty: false,
   }
 }
 
