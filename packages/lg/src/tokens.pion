@@ -351,6 +351,7 @@ pub fn words_at(size : Double, weight~ : Int = 400, wrap~ : Bool = false, lines~
     max_lines: lines,
     tabular: None,
     diagonal_fractions: false,
+    pretty: false,
   }
 }
 
