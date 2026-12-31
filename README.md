@@ -20,7 +20,7 @@ Replace the placeholder with the full commit ID of the Invar Glass revision you 
 lg = { git = "https://github.com/AFK-surf/invar-glass.git", rev = "<invar-glass-commit>", subdir = "packages/lg" }
 ```
 
-For another package, use its name as the dependency key and its directory under `packages/`. Align direct Invar dependencies with the revision in this workspace's `pion.toml`. This release uses `2da26d7f61b664bf83a7213fb0c800087399563b`.
+For another package, use its name as the dependency key and its directory under `packages/`. Align direct Invar dependencies with the revision in this workspace's `pion.toml`. This release uses `36f50e72ea35a3860e4491d4fb35a8ba2eeff0ee`.
 
 ## License
 
