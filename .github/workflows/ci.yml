@@ -15,7 +15,7 @@ concurrency:
 
 env:
   # Pion toolchain for both CI platforms.
-  PION_SHA: 4d1d8fb4171066188bf86517be669b2a2e3d7888
+  PION_SHA: 4c61d493d25f357e0251271394547823dd73754d
 
 jobs:
   linux:
@@ -68,9 +68,9 @@ jobs:
           EVENT: ${{ github.event_name }}
         run: |
           set -euo pipefail
-          export PIONC="$HOME/.cache/pion-toolchain/pionc"
-          export PION_QBE="$HOME/.cache/pion-toolchain/qbe"
-          export PION_RT_LIB="$HOME/.cache/pion-toolchain/libpionrt.a"
+          export PIONC="$HOME/.cache/pion-toolchain/bin/pionc"
+          export PION_QBE="$HOME/.cache/pion-toolchain/bin/qbe"
+          export PION_RT_LIB="$HOME/.cache/pion-toolchain/lib/libpionrt.a"
           export PION_CACHE_DIR="$HOME/.cache/pion/cas"
           # The one list of gates (scripts/gates.sh), as anyone runs it before pushing; on a pull request its commits
           # are looked over too (no tool or machine names, every author and co-author a person).
@@ -84,7 +84,7 @@ jobs:
       - name: Pack Pion CAS before saving
         if: github.ref == 'refs/heads/main' && steps.pion-cas.outputs.cache-hit != 'true'
         run: |
-          PION_CACHE_DIR="$HOME/.cache/pion/cas" "$HOME/.cache/pion-toolchain/pionc" cache pack-ci \
+          PION_CACHE_DIR="$HOME/.cache/pion/cas" "$HOME/.cache/pion-toolchain/bin/pionc" cache pack-ci \
             --drop-bin \
             --locks pion.lock \
             --used-since "$JOB_START_EPOCH"
@@ -151,9 +151,9 @@ jobs:
       - name: Run workspace gates
         run: |
           set -euo pipefail
-          export PIONC="$HOME/.cache/pion-toolchain/pionc"
-          export PION_QBE="$HOME/.cache/pion-toolchain/qbe"
-          export PION_RT_LIB="$HOME/.cache/pion-toolchain/libpionrt.a"
+          export PIONC="$HOME/.cache/pion-toolchain/bin/pionc"
+          export PION_QBE="$HOME/.cache/pion-toolchain/bin/qbe"
+          export PION_RT_LIB="$HOME/.cache/pion-toolchain/lib/libpionrt.a"
           export PION_CACHE_DIR="$HOME/.cache/pion/cas"
           bash scripts/gates.sh
 
@@ -161,7 +161,7 @@ jobs:
       - name: Pack Pion CAS before saving
         if: github.ref == 'refs/heads/main' && steps.pion-cas.outputs.cache-hit != 'true'
         run: |
-          PION_CACHE_DIR="$HOME/.cache/pion/cas" "$HOME/.cache/pion-toolchain/pionc" cache pack-ci \
+          PION_CACHE_DIR="$HOME/.cache/pion/cas" "$HOME/.cache/pion-toolchain/bin/pionc" cache pack-ci \
             --drop-bin \
             --locks pion.lock \
             --used-since "$JOB_START_EPOCH"
@@ -234,8 +234,8 @@ jobs:
   # Org-wide static CI policy gate (pinned linter, 3-minute ceiling, no pull-request cache saves).
   ci-policy:
     name: CI policy
-    uses: AFK-surf/pion/.github/workflows/reusable-ci-policy.yml@4d1d8fb4171066188bf86517be669b2a2e3d7888
+    uses: AFK-surf/pion/.github/workflows/reusable-ci-policy.yml@4c61d493d25f357e0251271394547823dd73754d
     with:
-      policy-ref: 4d1d8fb4171066188bf86517be669b2a2e3d7888
+      policy-ref: 4c61d493d25f357e0251271394547823dd73754d
       forbid-pr-cache-save: true
       max-timeout: 3
